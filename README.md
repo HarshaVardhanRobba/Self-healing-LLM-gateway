@@ -70,7 +70,7 @@ The only change in each client was its base URL and API key.
 
 ## Quick start
 
-**Requirements:** Python 3.12, Docker with Compose v2, and API keys for Anthropic, OpenAI and Gemini.
+**Requirements:** Python 3.13.5, Docker with Compose v2, and API keys for Anthropic, OpenAI and Gemini.
 
 ```bash
 git clone <your-repo-url> && cd llm-gateway
@@ -123,7 +123,7 @@ The tests cover error classification, every circuit breaker transition (using fa
 
 ## Tech stack
 
-Python 3.12 · FastAPI · LiteLLM · Redis · Prometheus · Grafana · Docker Compose
+Python 3.13.5 · FastAPI · LiteLLM · Redis · Prometheus · Grafana · Docker Compose
 
 ## References
 

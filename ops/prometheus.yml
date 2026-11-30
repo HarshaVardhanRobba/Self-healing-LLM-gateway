@@ -1,5 +1,6 @@
 global:
   scrape_interval: 5s
+  evaluation_interval: 5s
 
 scrape_configs:
   - job_name: gateway
@@ -8,5 +9,14 @@ scrape_configs:
       - targets: ["gateway:8000"]
 
   - job_name: worker
+    metrics_path: /metrics
     static_configs:
-      - targets: ["worker:9100"]
+      - targets: ["worker:9101"]
+
+  # Uncomment when running the gateway on the host (uvicorn --reload) instead of in Docker.
+  # host.docker.internal resolves to the host machine; on Linux it relies on the
+  # extra_hosts entry on the prometheus service in docker-compose.yml.
+  # - job_name: gateway-local
+  #   metrics_path: /metrics
+  #   static_configs:
+  #     - targets: ["host.docker.internal:8000"]

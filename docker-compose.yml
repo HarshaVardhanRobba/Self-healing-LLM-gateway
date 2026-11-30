@@ -37,6 +37,8 @@ services:
     image: prom/prometheus:latest
     volumes:
       - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux for the gateway-local scrape job
     ports:
       - "9090:9090"
     depends_on:
