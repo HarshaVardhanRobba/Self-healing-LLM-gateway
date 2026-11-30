@@ -1,25 +1,50 @@
-"""Worker entry point. Placeholder loop so the stack boots; job processing comes later."""
+"""Worker entry point. Placeholder loop so the stack boots; job processing comes later.
 
-import os
-import time
+Run with: python -m gateway.worker
+"""
 
-import redis
+import asyncio
+import signal
+import sys
+
 from prometheus_client import Gauge, start_http_server
 
-METRICS_PORT = 9100
+from gateway.redis_client import close_redis, ping_redis
 
-heartbeat = Gauge("worker_heartbeat_timestamp_seconds", "Last time the worker loop ran")
+METRICS_PORT = 9101
+INTERVAL_SECONDS = 5
+
+worker_up = Gauge("gw_worker_up", "1 while the worker process is running")
 
 
-def main() -> None:
+async def main() -> None:
     start_http_server(METRICS_PORT)
-    client = redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6380/0"))
-    client.ping()
-    print(f"worker started; metrics on :{METRICS_PORT}")
-    while True:
-        heartbeat.set_to_current_time()
-        time.sleep(5)
+    worker_up.set(1)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass  # Windows: Ctrl+C arrives as KeyboardInterrupt instead
+
+    try:
+        while not stop.is_set():
+            print(f"worker alive, redis={await ping_redis()}", flush=True)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        worker_up.set(0)
+        await close_redis()
+        print("worker stopped", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    sys.exit(0)
