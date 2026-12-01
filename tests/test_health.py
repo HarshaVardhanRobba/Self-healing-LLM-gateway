@@ -41,10 +41,10 @@ async def test_caller_side_outcomes_do_not_hurt_health(clock):
 
 
 async def test_entries_older_than_window_are_excluded(clock):
-    await health.record("anthropic", "timeout", 100)
+    await health.record("groq", "timeout", 100)
     clock["now"] = T0 + WINDOW_S + 1
-    await health.record("anthropic", "success", 100)
-    snap = await health.snapshot("anthropic")
+    await health.record("groq", "success", 100)
+    snap = await health.snapshot("groq")
     assert snap["total"] == 1
     assert snap["by_outcome"] == {"success": 1}
     assert snap["error_rate"] == 0.0
@@ -87,7 +87,7 @@ async def test_empty_provider(clock):
 
 async def test_all_snapshots_has_each_provider_once(clock):
     snaps = await health.all_snapshots()
-    assert sorted(snaps) == ["anthropic", "gemini", "openai"]
+    assert sorted(snaps) == ["gemini", "groq", "openai"]
 
 
 async def test_record_swallows_redis_errors(monkeypatch, caplog):

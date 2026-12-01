@@ -1,18 +1,20 @@
-"""Callbacks fired after every provider call: health window, Prometheus metrics, later the breaker."""
+"""Callbacks fired after every provider call: health window, Prometheus metrics, circuit breaker."""
 
 import logging
 
-from gateway import health, metrics
+from gateway import breaker, health, metrics
 
 log = logging.getLogger(__name__)
 
 
 async def on_outcome(provider: str, request_class: str, outcome: str, latency_ms: float) -> None:
-    # Step 3A (breaker) will be called from here too
     log.debug("outcome provider=%s class=%s outcome=%s latency_ms=%.0f", provider, request_class, outcome, latency_ms)
     metrics.gw_requests_total.labels(provider=provider, request_class=request_class, outcome=outcome).inc()
     metrics.gw_request_latency_seconds.labels(provider=provider, request_class=request_class).observe(latency_ms / 1000)
     await health.record(provider, outcome, latency_ms)
+    # After health.record, so the breaker's snapshot includes this call.
+    # on_result logs and swallows Redis errors itself.
+    await breaker.get_breaker(provider).on_result(outcome)
 
 
 def on_client_result(request_class: str, status_code: int) -> None:

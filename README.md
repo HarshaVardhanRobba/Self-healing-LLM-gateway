@@ -1,6 +1,6 @@
 # Self-Healing LLM Gateway
 
-An OpenAI-compatible gateway that sends every LLM call across three providers (Anthropic, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
+An OpenAI-compatible gateway that sends every LLM call across three providers (Groq, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
 
 It serves my [Multi-Agent Research Assistant](<link-to-project-2>) and [Graph RAG](<link-to-project-1>) projects.
 
@@ -8,7 +8,7 @@ It serves my [Multi-Agent Research Assistant](<link-to-project-2>) and [Graph RA
 
 ## Results
 
-10-minute load test at 5 req/s, with Anthropic forced to 100% errors from minute 2 to minute 5.
+10-minute load test at 5 req/s, with Groq forced to 100% errors from minute 2 to minute 5.
 
 | Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover |
 |---|---|---|---|---|---|
@@ -22,7 +22,7 @@ Hedging overhead on the `fast` class: _x%_ of requests hedged, _x%_ extra spend.
 ## Architecture
 
 ```
-Project 2: Research Assistant ─┐            ┌── Anthropic
+Project 2: Research Assistant ─┐            ┌── Groq
 Project 1: Graph RAG ──────────┼─► Gateway ─┼── OpenAI       (via LiteLLM)
 Load generator ────────────────┘   FastAPI  └── Gemini
                                      │
@@ -70,7 +70,7 @@ The only change in each client was its base URL and API key.
 
 ## Quick start
 
-**Requirements:** Python 3.13.5, Docker with Compose v2, and API keys for Anthropic, OpenAI and Gemini.
+**Requirements:** Python 3.13.5, Docker with Compose v2, and API keys for Groq, OpenAI and Gemini.
 
 ```bash
 git clone <your-repo-url> && cd llm-gateway

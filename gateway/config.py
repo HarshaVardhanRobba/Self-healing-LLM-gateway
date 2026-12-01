@@ -16,8 +16,8 @@ from dotenv import load_dotenv
 # override=False: variables already set (e.g. by docker-compose) win over .env.
 load_dotenv(override=False)
 
-Provider = Literal["anthropic", "openai", "gemini"]
-PROVIDERS: tuple[Provider, ...] = ("anthropic", "openai", "gemini")
+Provider = Literal["groq", "openai", "gemini"]
+PROVIDERS: tuple[Provider, ...] = ("groq", "openai", "gemini")
 
 
 def _env(name: str, default: str) -> str:
@@ -44,13 +44,13 @@ def _deployment(provider: Provider, model_name: str) -> Deployment:
 
 
 FAST_DEPLOYMENTS: dict[Provider, Deployment] = {
-    "anthropic": _deployment("anthropic", _env("ANTHROPIC_FAST_MODEL", "claude-haiku-5-5")),
+    "groq": _deployment("groq", _env("GROQ_FAST_MODEL", "openai/gpt-oss-20b")),
     "openai": _deployment("openai", _env("OPENAI_FAST_MODEL", "gpt-4o-mini")),
     "gemini": _deployment("gemini", _env("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")),
 }
 
 SMART_DEPLOYMENTS: dict[Provider, Deployment] = {
-    "anthropic": _deployment("anthropic", _env("ANTHROPIC_SMART_MODEL", "claude-sonnet-5-5")),
+    "groq": _deployment("groq", _env("GROQ_SMART_MODEL", "openai/gpt-oss-120b")),
     "openai": _deployment("openai", _env("OPENAI_SMART_MODEL", "gpt-6.2-sol")),
     "gemini": _deployment("gemini", _env("GEMINI_SMART_MODEL", "gemini-3.6-flash")),
 }
@@ -76,7 +76,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
         deployments=(
             FAST_DEPLOYMENTS["gemini"],
             FAST_DEPLOYMENTS["openai"],
-            FAST_DEPLOYMENTS["anthropic"],
+            FAST_DEPLOYMENTS["groq"],
         ),
         timeout_s=10.0,
         hedge_after_s=1.5,
@@ -85,7 +85,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
     "smart": RequestClass(
         name="smart",
         deployments=(
-            SMART_DEPLOYMENTS["anthropic"],
+            SMART_DEPLOYMENTS["groq"],
             SMART_DEPLOYMENTS["openai"],
             SMART_DEPLOYMENTS["gemini"],
         ),
@@ -97,7 +97,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
         deployments=(
             FAST_DEPLOYMENTS["openai"],
             FAST_DEPLOYMENTS["gemini"],
-            FAST_DEPLOYMENTS["anthropic"],
+            FAST_DEPLOYMENTS["groq"],
         ),
         timeout_s=120.0,
     ),
@@ -120,8 +120,14 @@ class BreakerThresholds:
 
 THRESHOLDS = BreakerThresholds()
 
-# Sliding window for per-provider health stats (gateway.health).
-WINDOW_S: int = THRESHOLDS.window_s
+# Flat names used by gateway.health and gateway.breaker.
+WINDOW_S: int = THRESHOLDS.window_s  # sliding window for per-provider health stats
+MIN_REQUESTS: int = THRESHOLDS.min_requests
+ERROR_RATE_THRESHOLD: float = THRESHOLDS.error_rate
+P95_BUDGET_MS: float = THRESHOLDS.p95_budget_s * 1000
+COOLDOWN_S: int = THRESHOLDS.cooldown_s
+PROBE_RATIO: float = THRESHOLDS.probe_fraction
+PROBES_TO_CLOSE: int = THRESHOLDS.probes_to_close
 
 
 # --- Tenants ---------------------------------------------------------------

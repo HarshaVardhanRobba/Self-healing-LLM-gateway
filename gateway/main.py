@@ -6,6 +6,7 @@ prometheus_client multiprocess mode. See gateway/metrics.py.
 """
 
 import logging
+import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,8 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException
 
-from gateway import health, hooks, metrics, redis_client  # noqa: F401 - metrics registers the collectors
-from gateway.config import API_KEYS, REQUEST_CLASSES
+from gateway import breaker, health, hooks, metrics, redis_client  # noqa: F401 - metrics registers the collectors
+from gateway.config import ADMIN_KEY, API_KEYS, PROVIDERS, REQUEST_CLASSES
 from gateway.providers import CallResult, ProviderError
 from gateway.redis_client import close_redis, ping_redis
 from gateway.router import AllProvidersDegraded, route
@@ -156,6 +157,12 @@ async def require_ctx(
     )
 
 
+async def require_admin(x_admin_key: str | None = Header(default=None)) -> None:
+    # An empty ADMIN_KEY disables the admin endpoints rather than opening them.
+    if not ADMIN_KEY or not secrets.compare_digest((x_admin_key or "").encode(), ADMIN_KEY.encode()):
+        raise openai_error(403, "Invalid or missing X-Admin-Key.", "permission_error", "forbidden")
+
+
 # --- Per-run usage ---------------------------------------------------------
 
 
@@ -195,6 +202,24 @@ async def prometheus_metrics() -> Response:
 async def health_providers() -> dict:
     """Sliding-window stats per provider. No auth: it holds no tenant data."""
     return await health.all_snapshots()
+
+
+# --- Admin ----------------------------------------------------------------
+
+
+@app.get("/admin/breakers", dependencies=[Depends(require_admin)])
+async def admin_breakers() -> dict:
+    return {p: await breaker.get_breaker(p).describe() for p in PROVIDERS}
+
+
+@app.post("/admin/breakers/{provider}/reset", dependencies=[Depends(require_admin)])
+async def admin_reset_breaker(provider: str) -> dict:
+    if provider not in PROVIDERS:
+        raise openai_error(404, f"Unknown provider {provider!r}. Valid: {', '.join(PROVIDERS)}.",
+                           "invalid_request_error", "unknown_provider")
+    b = breaker.get_breaker(provider)
+    await b.reset()
+    return await b.describe()
 
 
 @app.post("/v1/chat/completions")
