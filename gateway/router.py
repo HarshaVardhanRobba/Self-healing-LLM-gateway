@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from gateway import breaker, config, hooks, providers
 from gateway.config import RequestClass
-from gateway.providers import FAILOVER_ON, CallResult, ProviderError
+from gateway.outcomes import FAILOVER_ON
+from gateway.providers import CallResult, ProviderError
 
 if TYPE_CHECKING:
     from gateway.main import Ctx

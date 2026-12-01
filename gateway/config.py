@@ -120,6 +120,9 @@ class BreakerThresholds:
 
 THRESHOLDS = BreakerThresholds()
 
+# Sliding window for per-provider health stats (gateway.health).
+WINDOW_S: int = THRESHOLDS.window_s
+
 
 # --- Tenants ---------------------------------------------------------------
 

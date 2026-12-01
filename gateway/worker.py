@@ -9,6 +9,9 @@ import sys
 
 from prometheus_client import Gauge, start_http_server
 
+# Imported for its side effect: registers every gw_* metric in this process too,
+# so the worker's :9101 endpoint exposes the same metric names as the gateway.
+from gateway import metrics  # noqa: F401
 from gateway.redis_client import close_redis, ping_redis
 
 METRICS_PORT = 9101

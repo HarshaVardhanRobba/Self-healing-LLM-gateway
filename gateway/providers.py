@@ -15,32 +15,12 @@ import litellm
 
 from gateway import chaos, hooks
 from gateway.config import Deployment, RequestClass
+from gateway.outcomes import COUNTED_FAILURES, FAILOVER_ON, OUTCOMES  # noqa: F401 - re-exported
 
 if TYPE_CHECKING:
     from gateway.main import Ctx
 
 log = logging.getLogger(__name__)
-
-# --- Outcome taxonomy --------------------------------------------------------
-
-OUTCOMES = (
-    "success",
-    "rate_limit",
-    "timeout",
-    "server_error",
-    "connection",
-    "auth",
-    "content_filter",
-    "context_window",
-    "bad_request",
-)
-
-# Failures that are the provider's fault and count against its health.
-COUNTED_FAILURES = frozenset({"rate_limit", "timeout", "server_error", "connection", "auth"})
-
-# Failures worth retrying on the next provider. content_filter doesn't hurt
-# health (the provider worked as designed) but another provider may accept it.
-FAILOVER_ON = COUNTED_FAILURES | {"content_filter"}
 
 
 def classify(exc: BaseException) -> str:

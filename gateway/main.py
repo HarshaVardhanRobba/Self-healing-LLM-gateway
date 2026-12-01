@@ -1,4 +1,9 @@
-"""Gateway entry point: OpenAI-compatible request boundary plus health check."""
+"""Gateway entry point: OpenAI-compatible request boundary, health checks and /metrics.
+
+Run with a single uvicorn worker process (no --workers N): Prometheus metrics
+are per-process in-memory counters, and multiple processes would need
+prometheus_client multiprocess mode. See gateway/metrics.py.
+"""
 
 import logging
 import time
@@ -9,18 +14,31 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException
 
-from gateway import hooks, redis_client
+from gateway import health, hooks, metrics, redis_client  # noqa: F401 - metrics registers the collectors
 from gateway.config import API_KEYS, REQUEST_CLASSES
 from gateway.providers import CallResult, ProviderError
 from gateway.redis_client import close_redis, ping_redis
 from gateway.router import AllProvidersDegraded, route
 
 log = logging.getLogger("uvicorn.error")
+
+
+class _SkipMetricsAccessLog(logging.Filter):
+    """Drop uvicorn access-log lines for GET /metrics (Prometheus scrapes every 5 s)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        path = args[2] if isinstance(args, tuple) and len(args) >= 3 else ""
+        return not (isinstance(path, str) and path.split("?", 1)[0] == "/metrics")
+
+
+logging.getLogger("uvicorn.access").addFilter(_SkipMetricsAccessLog())
 
 USAGE_TTL_S = 7 * 24 * 3600
 
@@ -166,6 +184,17 @@ async def _record_usage(ctx: Ctx, result: CallResult) -> None:
 @app.get("/healthz")
 async def healthz() -> dict:
     return {"status": "ok", "redis": await ping_redis()}
+
+
+@app.get("/metrics", include_in_schema=False)
+async def prometheus_metrics() -> Response:
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/health/providers")
+async def health_providers() -> dict:
+    """Sliding-window stats per provider. No auth: it holds no tenant data."""
+    return await health.all_snapshots()
 
 
 @app.post("/v1/chat/completions")
