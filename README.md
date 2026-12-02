@@ -74,9 +74,17 @@ The only change in each client was its base URL and API key.
 
 ```bash
 git clone <your-repo-url> && cd llm-gateway
-cp .env.example .env          # add your provider keys and model names
-docker compose up -d --build
+cp .env.example .env    # fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
+make up                 # build and start redis, gateway, worker, prometheus, grafana
+make check              # PASS/FAIL for every service
 ```
+
+Then open the dashboard: http://localhost:3000/d/llm-gateway (Dashboards -> LLM Gateway ->
+Self-Healing LLM Gateway; login from `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, default admin/admin).
+
+No `make`? Use `docker compose up -d --build` and `bash scripts/check_stack.sh`. On Windows,
+`winget install ezwinports.make` (or `choco install make`) adds it; run the targets from Git Bash.
+`make help` lists the rest (`logs`, `ps`, `test`, `smoke`, `reset`, ...).
 
 | Service | URL |
 |---|---|
