@@ -1,8 +1,11 @@
 apiVersion: 1
 
 providers:
-  - name: llm-gateway
+  - name: gateway
+    folder: LLM Gateway
     type: file
     disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
     options:
       path: /var/lib/grafana/dashboards
