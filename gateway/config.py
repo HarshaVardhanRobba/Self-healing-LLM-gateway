@@ -130,6 +130,16 @@ PROBE_RATIO: float = THRESHOLDS.probe_fraction
 PROBES_TO_CLOSE: int = THRESHOLDS.probes_to_close
 
 
+# --- Deferrable jobs (gateway.worker) --------------------------------------
+
+WORKER_CONCURRENCY: int = 8  # jobs run at once per worker process
+WORKER_POLL_S: float = 0.5  # how often the worker checks gw:queue
+WORKER_BATCH: int = 20  # max jobs fetched per poll
+JOB_MAX_ATTEMPTS: int = 8  # failed attempts before a job is dead
+BACKOFF_BASE_S: float = 2  # retry delay = random(0, min(cap, base * 2^attempt))
+BACKOFF_CAP_S: float = 300
+
+
 # --- Tenants ---------------------------------------------------------------
 
 
