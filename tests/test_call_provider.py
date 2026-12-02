@@ -45,7 +45,7 @@ async def test_success(monkeypatch, outcomes):
         return fake_response()
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
-    monkeypatch.setattr(litellm, "completion_cost", lambda completion_response: 0.0123)
+    monkeypatch.setattr(litellm, "completion_cost", lambda completion_response, model=None: 0.0123)
 
     result = await call_provider(DEP, MSGS, {"max_tokens": 5}, CLS, CTX)
 
@@ -62,14 +62,37 @@ async def test_unknown_price_records_zero(monkeypatch, outcomes):
     async def fake_acompletion(**kwargs):
         return fake_response()
 
-    def no_price(completion_response):
+    def no_price(*args, **kwargs):
         raise Exception("model not mapped")
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
     monkeypatch.setattr(litellm, "completion_cost", no_price)
+    monkeypatch.setattr(litellm, "cost_per_token", no_price)
 
     result = await call_provider(DEP, MSGS, {}, CLS, CTX)
     assert result.cost_usd == 0.0
+
+
+async def test_cost_priced_by_model_we_sent_when_response_names_another(monkeypatch, outcomes):
+    """Groq answers with model="openai/gpt-oss-20b" tagged provider "openai", which isn't
+    in LiteLLM's price map; the cost must come from our own model string instead."""
+    groq = replace(DEP, provider="groq", model="groq/openai/gpt-oss-20b")
+
+    async def fake_acompletion(**kwargs):
+        resp = litellm.ModelResponse(
+            model="openai/gpt-oss-20b",
+            choices=[{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            usage={"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000},
+        )
+        resp._hidden_params["custom_llm_provider"] = "openai"
+        return resp
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    result = await call_provider(groq, MSGS, {}, CLS, CTX)
+    in_price, out_price = litellm.cost_per_token(model=groq.model, prompt_tokens=1000, completion_tokens=1000)
+    assert result.cost_usd > 0
+    assert result.cost_usd == pytest.approx(in_price + out_price)
 
 
 async def test_rate_limit_raises_provider_error(monkeypatch, outcomes):

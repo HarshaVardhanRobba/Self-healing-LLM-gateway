@@ -78,8 +78,27 @@ _unpriced_models: set[str] = set()
 
 
 def _cost(resp: Any, model: str) -> float:
+    """USD cost of one call, priced by the model string we SENT (e.g. "groq/openai/gpt-oss-20b").
+
+    completion_cost() is tried first because it also handles cached and other
+    special token types. It prices by the provider recorded in the response,
+    though, and some providers report a different one: Groq returns
+    model="openai/gpt-oss-20b" tagged as provider "openai", which isn't in
+    LiteLLM's price map. Then we fall back to cost_per_token() with our own
+    model string and the response's token counts.
+    """
     try:
-        return float(litellm.completion_cost(completion_response=resp) or 0.0)
+        return float(litellm.completion_cost(completion_response=resp, model=model) or 0.0)
+    except Exception:  # noqa: BLE001 - fall through to token pricing
+        pass
+    try:
+        usage = getattr(resp, "usage", None)
+        prompt_cost, completion_cost = litellm.cost_per_token(
+            model=model,
+            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        )
+        return float(prompt_cost + completion_cost)
     except Exception as exc:  # noqa: BLE001 - unknown price must never fail a call
         if model not in _unpriced_models:
             _unpriced_models.add(model)

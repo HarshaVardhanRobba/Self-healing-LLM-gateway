@@ -75,6 +75,7 @@ The only change in each client was its base URL and API key.
 ```bash
 git clone <your-repo-url> && cd llm-gateway
 cp .env.example .env    # fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
+docker network create llm-net   # once per machine; `make up` creates it if missing
 make up                 # build and start redis, gateway, worker, prometheus, grafana
 make check              # PASS/FAIL for every service
 ```
@@ -85,6 +86,11 @@ Self-Healing LLM Gateway; login from `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSW
 No `make`? Use `docker compose up -d --build` and `bash scripts/check_stack.sh`. On Windows,
 `winget install ezwinports.make` (or `choco install make`) adds it; run the targets from Git Bash.
 `make help` lists the rest (`logs`, `ps`, `test`, `smoke`, `reset`, ...).
+
+**Client projects.** Only the `gateway` service joins the external `llm-net` network (Redis,
+worker, Prometheus and Grafana stay private). A client's API container joins `llm-net` too and
+calls `http://gateway:8000/v1`; on the host it uses `http://localhost:8000/v1`. Each client sends
+its own tenant key from `GATEWAY_KEYS` as `Authorization: Bearer <key>`.
 
 | Service | URL |
 |---|---|

@@ -23,6 +23,7 @@ help:
 	@echo "make reset         stop and DELETE all data volumes"
 
 up:
+	@docker network inspect llm-net >/dev/null 2>&1 || docker network create llm-net
 	docker compose up -d --build
 
 down:

@@ -21,6 +21,9 @@ services:
       - REDIS_URL=redis://redis:6379/0
     ports:
       - "8000:8000"
+    networks:
+      - default
+      - llm-net   # shared with the client projects; only the gateway joins it
     depends_on:
       redis:
         condition: service_healthy
@@ -80,6 +83,12 @@ services:
       prometheus:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  # Shared network for the client projects (Graph RAG, Research Assistant) to reach
+  # http://gateway:8000. Create it once: docker network create llm-net
+  llm-net:
+    external: true
 
 volumes:
   redis-data:
