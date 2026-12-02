@@ -74,9 +74,9 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
     "fast": RequestClass(
         name="fast",
         deployments=(
-            FAST_DEPLOYMENTS["gemini"],
-            FAST_DEPLOYMENTS["openai"],
             FAST_DEPLOYMENTS["groq"],
+            FAST_DEPLOYMENTS["openai"],
+            FAST_DEPLOYMENTS["gemini"],
         ),
         timeout_s=10.0,
         hedge_after_s=1.5,
@@ -91,12 +91,12 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
         ),
         timeout_s=90.0,
     ),
-    # Deferrable jobs: cheapest provider first; latency barely matters.
+    # Deferrable jobs: latency barely matters.
     "bulk": RequestClass(
         name="bulk",
         deployments=(
-            FAST_DEPLOYMENTS["openai"],
             FAST_DEPLOYMENTS["gemini"],
+            FAST_DEPLOYMENTS["openai"],
             FAST_DEPLOYMENTS["groq"],
         ),
         timeout_s=120.0,

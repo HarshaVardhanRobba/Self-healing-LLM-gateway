@@ -21,6 +21,7 @@ a Redis outage never fails a user's request.
 import logging
 import random
 import time
+from typing import Literal
 
 from redis.exceptions import RedisError
 
@@ -40,6 +41,7 @@ from gateway.redis_client import r
 log = logging.getLogger("uvicorn.error")
 
 CLOSED, OPEN, HALF_OPEN = "closed", "open", "half_open"
+Decision = Literal["allow", "probe", "skip"]
 STATES = (CLOSED, OPEN, HALF_OPEN)
 GAUGE_VALUE = {
     CLOSED: metrics.CIRCUIT_CLOSED,
@@ -80,18 +82,25 @@ class CircuitBreaker:
         self._set_gauge(current)
         return current
 
-    async def allow(self) -> bool:
-        """May a request go to this provider? half_open lets PROBE_RATIO through as probes."""
+    async def decide(self) -> Decision:
+        """"allow" (closed), "probe" (half_open, picked as a probe) or "skip".
+
+        half_open lets PROBE_RATIO of requests through as probes.
+        """
         try:
             current = await self.state()
         except _REDIS_ERRORS as exc:
             log.warning("[breaker] %s state unavailable, treating as closed: %s", self.provider, exc)
-            return True
+            return "allow"
         if current == CLOSED:
-            return True
+            return "allow"
         if current == HALF_OPEN:
-            return random.random() < PROBE_RATIO
-        return False
+            return "probe" if random.random() < PROBE_RATIO else "skip"
+        return "skip"
+
+    async def allow(self) -> bool:
+        """May a request go to this provider (normally or as a probe)?"""
+        return await self.decide() != "skip"
 
     async def on_result(self, outcome: str) -> None:
         """Feed one call outcome to the breaker. Never raises on Redis errors."""
