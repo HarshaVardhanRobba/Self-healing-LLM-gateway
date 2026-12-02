@@ -76,7 +76,7 @@ gw_hedges_total = Counter(
     "Hedged (duplicate) requests started",
     ["request_class"],
 )
-"""Hedge requests fired after hedge_after_s (step 3C).
+"""Hedge requests fired after hedge_after_ms (step 3C).
 Dashboard: hedge rate, i.e. how often latency forced a second call."""
 
 gw_hedge_wins_total = Counter(
@@ -84,7 +84,8 @@ gw_hedge_wins_total = Counter(
     "Which call won a hedged race",
     ["provider", "role"],
 )
-"""Winner of each hedged race; role = primary | hedge (step 3C).
+"""Who served each hedge-eligible request; role = no_hedge (primary answered before
+hedge_after_ms) | primary | hedge (step 3C).
 Dashboard: whether hedging actually pays off."""
 
 # --- Queue (step 4C) -------------------------------------------------------------

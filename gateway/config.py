@@ -66,7 +66,7 @@ class RequestClass:
     name: ClassName
     deployments: tuple[Deployment, ...]  # ordered preference list, tried first to last
     timeout_s: float
-    hedge_after_s: float | None = None  # None = no hedging
+    hedge_after_ms: int | None = None  # start a backup call after this long; None = no hedging
 
 
 REQUEST_CLASSES: dict[ClassName, RequestClass] = {
@@ -79,7 +79,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
             FAST_DEPLOYMENTS["gemini"],
         ),
         timeout_s=10.0,
-        hedge_after_s=1.5,
+        hedge_after_ms=1500,
     ),
     # Long generations: quality first, generous timeout, never pay twice via hedging.
     "smart": RequestClass(
