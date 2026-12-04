@@ -2,22 +2,70 @@
 
 An OpenAI-compatible gateway that sends every LLM call across three providers (Groq, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
 
-It serves my [Multi-Agent Research Assistant](<link-to-project-2>) and [Graph RAG](<link-to-project-1>) projects.
+It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRobba/Multi-agent-research-assistance) and [Graph RAG](https://github.com/HarshaVardhanRobba/Graph-Rag) projects.
 
 > **Demo (90s):** <link to video>: a healthy provider is degraded live, then the breaker trips, traffic reroutes, and the breaker closes again on recovery.
 
 ## Results
 
-10-minute load test at 5 req/s, with Groq forced to 100% errors from minute 2 to minute 5.
+10-minute load test at 0.4 req/s (`fast` class), with Groq forced to 100% errors from minute 2 to minute 5.
 
-| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover |
-|---|---|---|---|---|---|
-| Single provider (`FAILOVER_ENABLED=false`) | _x%_ | _x%_ | _x s_ | n/a | n/a |
-| **Self-healing gateway** | **_x%_** | **_x%_** | _x s_ | _x s_ | _x s_ |
+| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
+|---|---|---|---|---|---|---|
+| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 0.5 s | n/a | n/a | n/a |
+| **Self-healing gateway** | **100.0%** | **100.0%** | 1.4 s | 30.0 s | 138.6 s | 3.3% hedged, up to +3.3% spend |
 
-Hedging overhead on the `fast` class: _x%_ of requests hedged, _x%_ extra spend.
+- **p95 trade-off:** p95 during the outage is 2.1 s with the gateway vs 0.1 s without it (overall 1.4 s vs 0.5 s). Until the breaker opens, a request first tries the broken provider and then the next one, so p95 rises. Without failover those requests are fast only because they fail at once.
+- **Detection** needs at least 10 calls to the provider in the 60 s window, so at 0.4 req/s it takes about 25 s of traffic; at 5 req/s that is about 2 s.
+- **Recovery** needs the 30 s cooldown to end and then 3 successful probes, and probes are only 10% of traffic: at 0.4 req/s that is one probe every 25 s, so about 75 s of probing after the cooldown (and more when a cooldown is still running at the moment the outage clears). At 5 req/s the same takes about 36 s.
+- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 8 of 240 requests (3.3%) were hedged, so total `fast` spend rises by up to 3.3%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
 
-<!-- Screenshot of the Grafana dashboard during the outage -->
+10-minute load test at 0.4 req/s (`fast` class), with Groq forced to 12 s added latency from minute 2 to minute 5.
+
+| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
+|---|---|---|---|---|---|---|
+| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 10.0 s | n/a | n/a | n/a |
+| **Self-healing gateway** | **100.0%** | **100.0%** | 2.7 s | n/a | n/a | 30.0% hedged, up to +30.0% spend |
+
+- **p95 trade-off:** p95 during the outage is 3.1 s with the gateway vs 10.0 s without it (overall 2.7 s vs 10.0 s). Without failover every request waits for the class timeout and then fails. With the gateway the hedge answers from another provider after 1.5 s, so p95 is the hedge delay plus one call.
+- **Detection:** the breaker did not open. On the `fast` class the hedge answers after 1.5 s and the slow call is cancelled, and cancelled calls are not counted against the provider, so its latency never reaches the breaker. Availability holds because every request is hedged.
+- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 72 of 240 requests (30.0%) were hedged, so total `fast` spend rises by up to 30.0%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
+
+10-minute load test at 0.4 req/s (`fast` class), with OpenAI and Gemini forced to 100% errors from minute 2 to minute 5.
+
+| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
+|---|---|---|---|---|---|---|
+| **Self-healing gateway** | **100.0%** | **100.0%** | 0.4 s | n/a | n/a | 0.4% hedged, up to +0.4% spend |
+
+- **Detection:** the breaker did not open during the outage.
+- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 1 of 240 requests (0.4%) were hedged, so total `fast` spend rises by up to 0.4%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
+
+Reproduce: `./scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.
+
+### End-to-end with the real projects
+
+**Research Assistant, Groq broken mid-run** (`scripts/e2e_research.py`): the run still completed, in 48 s.
+The planner was served by Groq. After the break, Groq's breaker opened within 9 s, and the researcher
+(24 calls), supervisor (3) and writer (1) were all served by OpenAI: 29 gateway calls, 28 failovers,
+$0.028 for the run. The dashboard's cost-by-feature panel shows planner, researcher, supervisor and
+writer separately.
+
+**Graph RAG, every provider broken during an ingestion** (`scripts/e2e_ingest.py`): all three providers
+failed for 90 s from the start of the ingest. The 5 extraction jobs piled up in the queue (depth 5) and
+drained once providers recovered; the ingest finished with all 5 chunks extracted. Running the same
+ingest again extracted nothing and left every node count unchanged (Author 131, Chunk 52, Method 46,
+Paper 32, ...), with 0 nodes sharing an id and one job per Idempotency-Key (9 jobs, 9 keys).
+
+<!--
+## Screenshots
+
+Add the PNGs under docs/screenshots/, then remove this comment wrapper.
+
+![Grafana during a Groq outage: circuit state turns red, traffic reroutes, availability stays at 100%](docs/screenshots/dashboard-outage.png)
+![Breaker recovery: half-open probes, then closed](docs/screenshots/dashboard-recovery.png)
+![scripts/check_stack.sh: every service PASS](docs/screenshots/check-stack.png)
+![Research Assistant run finishing through a Groq outage (scripts/e2e_research.py)](docs/screenshots/e2e-research.png)
+-->
 
 ## Architecture
 
@@ -45,10 +93,16 @@ Load generator ────────────────┘   FastAPI  �
 | Research Assistant: planner, writer | interactive | `smart` | `planner`, `writer` |
 | Research Assistant: researcher, supervisor | interactive | `fast` | `researcher`, `supervisor` |
 | Graph RAG: entity extraction | deferrable (`/v1/jobs`) | `bulk` | `kg-extraction` |
-| Graph RAG: query router | interactive | `fast` | `query-router` |
+| Graph RAG: entity-resolution judge | interactive | configurable (`RESOLVE_JUDGE_CLASS`) | `entity-resolution` |
+| Graph RAG: query router, chit-chat | interactive | `fast` | `query-router`, `chitchat` |
+| Graph RAG: graph query planner | interactive | `fast` | `graph-plan` |
 | Graph RAG: answer generation | interactive | `smart` | `answer` |
 
-The only change in each client was its base URL and API key.
+Each client points its base URL at the gateway (`http://gateway:8000/v1` over the shared `llm-net`
+Docker network) and sends its own tenant key. Clients name a request class instead of a model, and send
+`X-Feature` and `X-Run-Id` so spend is attributed per agent and per run. Graph RAG's extraction became
+gateway jobs with one `Idempotency-Key` per chunk, and the Research Assistant reads its run's spend back
+from `GET /v1/usage/{run_id}` to enforce its dollar budget.
 
 ## Design decisions
 
@@ -62,10 +116,25 @@ The only change in each client was its base URL and API key.
 
 ## What didn't work / known gaps
 
-- _Fill in honestly as you build. Some examples:_
 - If the worker crashes after claiming a job but before finishing it, the job is lost. The fix is a processing set with a lease and a reaper.
-- Tool-calling and JSON output behave differently across providers. _(Describe what broke and how you handled it.)_
-- Models missing from LiteLLM's price map record $0 cost.
+- **Tool calling differs by provider.** Groq's `gpt-oss` models sometimes ignore a required tool call and return
+  `400 Tool choice is required, but model did not call a tool`. The gateway treats that as the caller's error
+  (no failover), so Graph RAG's extractor retries the chunk with its fallback model. Reasoning models on the
+  `fast` class also return an empty answer when `max_tokens` is tiny (it is spent on reasoning first).
+- Models missing from LiteLLM's price map record $0 cost. (Groq answers with a different model name than
+  the one we send; the gateway now prices by the model it sent.)
+- **Slow recovery at low traffic.** Half-open probes are 10% of traffic, so with only a few requests a
+  breaker can take minutes to close after the provider is back (5 min in the Graph RAG demo). Worse, a
+  job retried while every breaker is open never reaches a provider, yet uses up an attempt: 3 jobs went
+  `dead` that way, and Graph RAG had to resubmit them. Fixes: probe at least once per cooldown regardless
+  of traffic, and don't count "all breakers open" as a job attempt.
+- **All breakers open means an immediate 503**, even right after providers recover. A last-resort try of
+  the least-recently-failed provider would help.
+- **Latency outages on the `fast` class never trip the breaker.** The hedge answers after 1.5 s and the
+  slow call is cancelled; cancelled calls are not counted, so 30% of requests paid for a hedge for the
+  whole outage. Counting a cancelled loser as slow would fix it.
+- **Provider-specific parameters.** Failing over to OpenAI's reasoning model with `temperature=0` was a
+  `400` (and a failed job). The gateway now sends `drop_params=True`, so LiteLLM drops what a model rejects.
 - No streaming support yet.
 
 ## Quick start
@@ -108,32 +177,121 @@ curl localhost:8000/v1/chat/completions \
   -d '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 20}'
 ```
 
-**Reproduce the benchmark:**
+**Reproduce the benchmark** (about 11 minutes per run):
 
 ```bash
-python scripts/loadgen.py --rps 5 --seconds 600 &   # traffic
-./scripts/chaos_demo.sh                             # outage at 2 min, recovery at 5 min
+make bench-all RPS=0.4        # errors and latency outages, baseline and gateway; then fills the README table
+# one run:   ./scripts/chaos_demo.sh --variant errors --failover true --rps 0.4
+# load only: make loadtest     (5 req/s for 10 minutes; prints availability and p95)
 ```
 
-## API
+## Deployment
+
+The stack runs on one machine with Docker Compose. There is no cloud deployment.
+
+| Service | Image | Host port | State |
+|---|---|---|---|
+| `gateway` | built from `Dockerfile` (non-root) | 8000 | stateless; also joins the external `llm-net` network |
+| `worker` | same image, `python -m gateway.worker` | none (metrics on 9101 inside the network) | stateless |
+| `redis` | `redis:7-alpine`, AOF persistence | 6380 | volume `redis-data`: breakers, health windows, jobs, idempotency keys, usage |
+| `prometheus` | `prom/prometheus` | 9090 | volume `prometheus-data` |
+| `grafana` | `grafana/grafana`, provisioned datasource and dashboard | 3000 | volume `grafana-data` |
+
+- **Start / update:** `make up` (creates `llm-net` if missing, then `docker compose up -d --build`). Every
+  service has `restart: unless-stopped`, and gateway/worker wait for a healthy Redis, Grafana for Prometheus.
+- **Check:** `make check` prints PASS/FAIL for the gateway, metrics, Redis, both Prometheus targets, Grafana and
+  the dashboard.
+- **Configuration** comes from `.env` (see [Configuration](#configuration)). `.env` is read when a container is
+  created, so after editing it run `docker compose up -d --force-recreate gateway worker` (a plain restart keeps
+  the old values).
+- **Client projects** run their own Compose stacks. Only the service that calls the LLM joins `llm-net`, and uses
+  `GATEWAY_URL=http://gateway:8000/v1`; on the host the URL is `http://localhost:8000/v1`.
+- **One uvicorn process.** Prometheus counters live in process memory; more than one worker process would need
+  `prometheus_client` multiprocess mode.
+- **Baseline mode** for benchmarks: `FAILOVER_ENABLED=false docker compose up -d gateway worker`.
+- **Stop:** `make down` keeps the data. `make reset` deletes every volume after asking for confirmation.
+
+## Testing
+
+```bash
+make test          # or: pytest   (192 tests, about 15 s; no API keys or running services needed)
+```
+
+The unit tests use fakeredis and fake providers, so they make no network calls. They cover:
+
+| Area | Tests |
+|---|---|
+| Error classification and failover rules | `test_classify.py`, `test_router.py` |
+| Every circuit-breaker transition, half-open probing, restart survival | `test_breaker.py` |
+| Hedged requests: timing, cancellation, no leaked tasks | `test_hedging.py` |
+| Health windows (error rate, p50/p95/p99) and Prometheus metrics | `test_health.py`, `test_metrics.py` |
+| Provider calls, cost lookup, `drop_params` | `test_call_provider.py` |
+| Jobs API, idempotent chat (409 / 422 / replay), worker retries, backoff, usage | `test_jobs_api.py`, `test_idempotency.py`, `test_worker.py`, `test_backoff.py`, `test_usage.py` |
+| Fault injection and the admin API | `test_chaos.py` |
+| OpenAI-compatible request and error contract | `test_api_contract.py` |
+
+Against the running stack:
+
+```bash
+make check                                  # every service PASS/FAIL
+make smoke                                  # one request per class, plus error cases
+./scripts/chaos.sh break groq 180           # 100% errors on Groq for 3 minutes; ./scripts/chaos.sh status | clear all
+make bench-all RPS=0.4                      # the benchmark behind the Results table
+python scripts/e2e_research.py              # Research Assistant run with Groq broken halfway
+python scripts/e2e_ingest.py --query '...'  # Graph RAG ingest with every provider broken
+```
+
+## Documentation
+
+### API
+
+Client endpoints need `Authorization: Bearer <tenant-key>`, `X-Feature` and `X-Request-Id` (`X-Run-Id` optional).
+Admin endpoints need `X-Admin-Key`. Errors use the OpenAI error shape. Interactive docs: http://localhost:8000/docs.
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/chat/completions` | Interactive chat completion (OpenAI format) |
-| POST | `/v1/jobs` | Submit deferrable work (`Idempotency-Key` required) |
-| GET | `/v1/jobs/{id}` | Job status and result |
-| GET | `/v1/usage/{run_id}` | Cost and call count for one run |
-| GET | `/health/providers` | Per-provider health snapshot (error rate, p50/p95/p99) |
+| POST | `/v1/chat/completions` | Chat completion (OpenAI format); optional `Idempotency-Key` |
+| POST | `/v1/jobs` | Queue deferrable work (`Idempotency-Key` required); 202, or 200 for a duplicate key |
+| GET | `/v1/jobs/{id}` | Job status and result (only the caller's own jobs) |
+| GET | `/v1/jobs?status=&limit=` | The caller's jobs, newest first |
+| GET | `/v1/usage/{run_id}` | Cost, calls, interactive/job calls and failovers for one run |
+| GET | `/healthz` | Liveness and Redis reachability |
+| GET | `/health/providers` | Per-provider health window (error rate, p50/p95/p99) |
 | GET | `/metrics` | Prometheus metrics |
-| POST / DELETE | `/admin/chaos/{provider}` | Inject or clear faults (`X-Admin-Key` required) |
+| GET | `/admin/breakers` | Breaker state per provider |
+| POST | `/admin/breakers/{provider}/reset` | Force a breaker closed |
+| GET / POST / DELETE | `/admin/chaos`, `/admin/chaos/{provider}` | Show, inject or clear faults |
 
-## Tests
+### Configuration
 
-```bash
-pytest
-```
+Set in `.env` (copy `.env.example`):
 
-The tests cover error classification, every circuit breaker transition (using fakeredis), and backoff bounds.
+| Variable | Purpose |
+|---|---|
+| `GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Provider keys |
+| `<PROVIDER>_FAST_MODEL`, `<PROVIDER>_SMART_MODEL` | The real model behind each request class, per provider |
+| `GATEWAY_KEYS` | Tenants, as `tenant:key,tenant:key` (`research-assistant`, `graph-rag`, `loadtest`) |
+| `ADMIN_KEY` | Secret for `/admin/*`; admin endpoints are disabled when empty |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | Grafana login (admin/admin by default) |
+| `REDIS_URL` | Redis for running the gateway on the host; Compose sets it inside containers |
+| `FAILOVER_ENABLED` | `false` = single-provider baseline (benchmarks only) |
+
+Request classes (provider order, timeout, hedging), breaker thresholds and worker/backoff settings are in
+[`gateway/config.py`](gateway/config.py).
+
+### Code map
+
+| Path | What it does |
+|---|---|
+| `gateway/main.py` | HTTP API: chat, jobs, usage, health, metrics, admin |
+| `gateway/router.py` | Provider order per class, breaker skipping, failover, hedged requests |
+| `gateway/breaker.py`, `gateway/health.py` | Circuit breaker and sliding health window, both in Redis |
+| `gateway/providers.py`, `gateway/outcomes.py` | One provider call through LiteLLM, outcome classification, cost |
+| `gateway/jobs.py`, `gateway/worker.py` | Job storage and the background worker (retries with full-jitter backoff) |
+| `gateway/idempotency.py`, `gateway/usage.py` | Idempotent chat, per-run usage totals |
+| `gateway/chaos.py`, `gateway/metrics.py` | Fault injection, Prometheus metrics |
+| `ops/` | Prometheus config, Grafana datasource and dashboard |
+| `scripts/` | Smoke test, stack check, chaos CLI, load generator, benchmark and end-to-end demos |
 
 ## Tech stack
 
