@@ -7,6 +7,17 @@ It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRo
 **Measured, not claimed:** [benchmark under a provider outage](#results) · [end-to-end runs with both projects](#end-to-end-with-the-real-projects) · [live tests on real Redis and providers](#verified-against-the-real-stack)
 <!-- Demo video (90 s): add the link here once recorded. -->
 
+**Results at a glance** (Groq, the first-choice provider, taken down for 3 of 10 minutes; details below):
+
+| | Single provider | Self-healing gateway |
+|---|---|---|
+| Availability during a 100%-error outage | 0% | **100%** |
+| Availability during a 12 s latency outage | 0% | **100%** |
+| p95 latency over the whole run, error / latency outage | 0.5 s / 10.0 s | 1.4 s / 2.7 s |
+| Research Assistant run with Groq broken mid-run | n/a | **completed**, 28 of 29 calls failed over |
+| Graph RAG ingest with every provider broken for 90 s | n/a | **completed after recovery**, 0 duplicate nodes |
+
+
 ## Results
 
 Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py`. The runs use 0.4 req/s because the
@@ -139,6 +150,50 @@ Found while evaluating against real providers and the two client projects:
 - **Latency outages on the `fast` class never trip the breaker.** The hedge answers after 1.5 s and the slow
   call is cancelled; cancelled calls are not counted, so 30% of requests paid for a hedge for the whole outage.
 
+## Production safety
+
+What protects callers and data today. Each item is in the code and covered by tests or the live runs above.
+
+**Failure isolation**
+- A circuit breaker per provider, shared through Redis by every gateway and worker process: it opens on a 50%
+  error rate or p95 over 8 s (at least 10 calls in 60 s) and probes before closing again.
+- Every call has a timeout per request class (`fast` 10 s, `smart` 90 s, `bulk` 120 s), and a provider that
+  already failed is never retried within the same request.
+- Only provider-side failures fail over. Caller errors (`bad_request`, `context_window`) return 400 at once, so
+  a bad request is not sent to three providers.
+- When every provider is down the gateway answers immediately with `503` and `Retry-After: 10` instead of
+  holding connections open.
+
+**Degrading safely when Redis fails**
+- Health recording, breaker checks, usage totals and chat idempotency all fail open: a Redis error is logged and
+  the request is still served, with breakers treated as closed. The job queue needs Redis.
+
+**No duplicate work or double charges**
+- Jobs require an `Idempotency-Key` (kept 7 days); a resubmit returns the existing job.
+- Chat accepts one: a repeat is replayed, a repeat while the first is still running gets `409`, and the same key
+  with a different body gets `422`. Pending keys expire after the class timeout x 3, so a crash can't lock a key.
+- Workers claim a job with an atomic `ZREM`, so two workers never run the same job. On shutdown they finish
+  running jobs for up to 30 s and re-queue the rest without counting an attempt.
+
+**Cost control**
+- Every call is costed and attributed to tenant, feature and run. Clients enforce budgets from
+  `GET /v1/usage/{run_id}` (the Research Assistant stops a run at its dollar cap).
+- A model with no known price is logged (`no price for model ...`) instead of failing the call.
+
+**Access and tenancy**
+- The tenant comes only from the API key, never from a header; jobs and usage are scoped to the caller's tenant
+  (another tenant's job is a 404).
+- `/admin/*` (breakers, chaos) needs `X-Admin-Key`, compared in constant time, and is disabled entirely when
+  `ADMIN_KEY` is empty. Chaos settings are validated and can expire on their own.
+
+**Operations**
+- Containers run as a non-root user, with healthchecks and `restart: unless-stopped`; Redis persists with AOF.
+- Prometheus metrics and the Grafana dashboard show availability, breaker state, failovers, latency, cost and
+  queue depth; breaker transitions, hedges and chaos changes are logged.
+
+**Not production-ready yet:** worker job leases, unknown-price alerts, per-tenant rate limits, TLS and a
+hardened default configuration (see the table below). As shipped, the stack is meant for one trusted machine.
+
 ## Open issues
 
 | Priority | Issue | Plan |
@@ -147,6 +202,7 @@ Found while evaluating against real providers and the two client projects:
 | P0 | **Unknown model prices record $0.** If LiteLLM has no price for a model (logged once as `no price for model ...`), usage totals and run budgets undercount. | Price overrides in config, a metric for unpriced calls, and an alert. |
 | P0 | **Demo video, and the benchmark at 5 req/s** on paid-tier accounts. | Record during a gateway outage run; `make bench-all RPS=5`. |
 | P1 | **Concurrency and Redis failures are tested on fakeredis only.** Real Redis is exercised by the live runs below, but not by automated tests. | Integration tests against a real Redis container: concurrent claims, Redis restarts, network errors. |
+| P1 | **No per-tenant rate limits.** One tenant can use up the shared provider quota. | A token bucket per tenant in Redis, returning `429` with `Retry-After`. |
 | P1 | **Admin, chaos and Grafana are protected for local use only.** One shared `X-Admin-Key` over plain HTTP; Grafana defaults to admin/admin; ports bind to all interfaces. | Bind to `127.0.0.1` by default, require a non-default Grafana password, put admin endpoints behind TLS. |
 | P1 | **Hedging cost is an upper bound.** A cancelled hedge's real cost is not reported back. | Measure provider-side billing for cancelled calls; count a cancelled slow call against the provider. |
 | P2 | Breaker recovery at low traffic, all-open 503s (see above). | A guaranteed probe per cooldown; don't count "all breakers open" as a job attempt; a last-resort provider. |
