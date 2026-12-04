@@ -160,6 +160,17 @@ def latest(summaries: list[dict], variant: str, mode: str, provider: str) -> dic
 
 def readme_section(summaries: list[dict]) -> str:
     lines = ["## Results", ""]
+    rates = sorted({s["rps"] for s in summaries if s.get("rps") is not None})
+    if rates == [0.4]:
+        lines += [
+            "Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py`. The runs use 0.4 req/s because the",
+            "free-tier provider accounts rate-limit at 5 req/s (a 5 req/s trial measured rate limits, not the outage);",
+            "detection and recovery scale with traffic, as noted under each table.",
+            "",
+        ]
+    elif rates:
+        lines += [f"Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py` "
+                  f"at {', '.join(f'{r:g}' for r in rates)} req/s.", ""]
     # Single-provider outages first (the main comparison), then multi-provider ones.
     broken_sets = sorted({s["provider"] for s in summaries}, key=lambda p: ("," in p, p))
     groups = [(p, v, t) for p in broken_sets for v, t in (("errors", "100% errors"), ("latency", "12 s added latency"))]

@@ -4,9 +4,14 @@ An OpenAI-compatible gateway that sends every LLM call across three providers (G
 
 It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRobba/Multi-agent-research-assistance) and [Graph RAG](https://github.com/HarshaVardhanRobba/Graph-Rag) projects.
 
-> **Demo (90s):** <link to video>: a healthy provider is degraded live, then the breaker trips, traffic reroutes, and the breaker closes again on recovery.
+**Measured, not claimed:** [benchmark under a provider outage](#results) · [end-to-end runs with both projects](#end-to-end-with-the-real-projects) · [live tests on real Redis and providers](#verified-against-the-real-stack)
+<!-- Demo video (90 s): add the link here once recorded. -->
 
 ## Results
+
+Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py`. The runs use 0.4 req/s because the
+free-tier provider accounts rate-limit at 5 req/s (a 5 req/s trial measured rate limits, not the outage);
+detection and recovery scale with traffic, as noted under each table.
 
 10-minute load test at 0.4 req/s (`fast` class), with Groq forced to 100% errors from minute 2 to minute 5.
 
@@ -114,35 +119,45 @@ from `GET /v1/usage/{run_id}` to enforce its dollar budget.
 - **Idempotency keys** are required on jobs and honoured on chat calls, so a retry never duplicates work.
 - **Built on [LiteLLM](https://github.com/BerriAI/litellm).** The LiteLLM SDK handles provider normalization and cost calculation. This project adds what LiteLLM's Router doesn't do: half-open probing (LiteLLM uses a timed cooldown), preference lists per request class, hedging, and a queue for deferrable work.
 
-## What didn't work / known gaps
+## What didn't work
 
-- If the worker crashes after claiming a job but before finishing it, the job is lost. The fix is a processing set with a lease and a reaper.
-- **Tool calling differs by provider.** Groq's `gpt-oss` models sometimes ignore a required tool call and return
-  `400 Tool choice is required, but model did not call a tool`. The gateway treats that as the caller's error
-  (no failover), so Graph RAG's extractor retries the chunk with its fallback model. Reasoning models on the
-  `fast` class also return an empty answer when `max_tokens` is tiny (it is spent on reasoning first).
-- Models missing from LiteLLM's price map record $0 cost. (Groq answers with a different model name than
-  the one we send; the gateway now prices by the model it sent.)
-- **Slow recovery at low traffic.** Half-open probes are 10% of traffic, so with only a few requests a
-  breaker can take minutes to close after the provider is back (5 min in the Graph RAG demo). Worse, a
-  job retried while every breaker is open never reaches a provider, yet uses up an attempt: 3 jobs went
-  `dead` that way, and Graph RAG had to resubmit them. Fixes: probe at least once per cooldown regardless
-  of traffic, and don't count "all breakers open" as a job attempt.
-- **All breakers open means an immediate 503**, even right after providers recover. A last-resort try of
-  the least-recently-failed provider would help.
-- **Latency outages on the `fast` class never trip the breaker.** The hedge answers after 1.5 s and the
-  slow call is cancelled; cancelled calls are not counted, so 30% of requests paid for a hedge for the
-  whole outage. Counting a cancelled loser as slow would fix it.
+Found while evaluating against real providers and the two client projects:
+
+- **Groq reports a different model name than the one we send**, so LiteLLM's price lookup failed and Groq
+  calls were recorded at $0. Fixed: the gateway prices by the model it sent.
 - **Provider-specific parameters.** Failing over to OpenAI's reasoning model with `temperature=0` was a
-  `400` (and a failed job). The gateway now sends `drop_params=True`, so LiteLLM drops what a model rejects.
-- No streaming support yet.
+  `400` and a failed job. Fixed: the gateway sends `drop_params=True`, so LiteLLM drops what a model rejects.
+- **Tool calling differs by provider.** Groq's `gpt-oss` models sometimes ignore a required tool call and return
+  `400 Tool choice is required, but model did not call a tool`. That is treated as the caller's error (no
+  failover), so Graph RAG retries the chunk with its fallback model. Reasoning models also return an empty
+  answer when `max_tokens` is tiny, because the budget is spent on reasoning first.
+- **Slow recovery at low traffic.** Half-open probes are 10% of traffic, so with only a few requests a breaker
+  can take minutes to close after the provider is back (5 min in the Graph RAG demo). A job retried while every
+  breaker is open never reaches a provider, yet uses up an attempt: 3 jobs went `dead` that way and Graph RAG
+  had to resubmit them.
+- **All breakers open means an immediate 503**, even right after providers recover.
+- **Latency outages on the `fast` class never trip the breaker.** The hedge answers after 1.5 s and the slow
+  call is cancelled; cancelled calls are not counted, so 30% of requests paid for a hedge for the whole outage.
+
+## Open issues
+
+| Priority | Issue | Plan |
+|---|---|---|
+| P0 | **A worker crash can lose a job.** A job claimed (removed from the queue) but not yet saved stays `running` forever. Clean shutdowns are safe: running jobs are re-queued. | Processing set with a lease per job, plus a reaper that re-queues expired leases. |
+| P0 | **Unknown model prices record $0.** If LiteLLM has no price for a model (logged once as `no price for model ...`), usage totals and run budgets undercount. | Price overrides in config, a metric for unpriced calls, and an alert. |
+| P0 | **Demo video, and the benchmark at 5 req/s** on paid-tier accounts. | Record during a gateway outage run; `make bench-all RPS=5`. |
+| P1 | **Concurrency and Redis failures are tested on fakeredis only.** Real Redis is exercised by the live runs below, but not by automated tests. | Integration tests against a real Redis container: concurrent claims, Redis restarts, network errors. |
+| P1 | **Admin, chaos and Grafana are protected for local use only.** One shared `X-Admin-Key` over plain HTTP; Grafana defaults to admin/admin; ports bind to all interfaces. | Bind to `127.0.0.1` by default, require a non-default Grafana password, put admin endpoints behind TLS. |
+| P1 | **Hedging cost is an upper bound.** A cancelled hedge's real cost is not reported back. | Measure provider-side billing for cancelled calls; count a cancelled slow call against the provider. |
+| P2 | Breaker recovery at low traffic, all-open 503s (see above). | A guaranteed probe per cooldown; don't count "all breakers open" as a job attempt; a last-resort provider. |
+| P2 | No streaming. | Stream through the router; fail over only before the first token. |
 
 ## Quick start
 
 **Requirements:** Python 3.13.5, Docker with Compose v2, and API keys for Groq, OpenAI and Gemini.
 
 ```bash
-git clone <your-repo-url> && cd llm-gateway
+git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git && cd Self-healing-LLM-gateway
 cp .env.example .env    # fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
 docker network create llm-net   # once per machine; `make up` creates it if missing
 make up                 # build and start redis, gateway, worker, prometheus, grafana
@@ -210,6 +225,9 @@ The stack runs on one machine with Docker Compose. There is no cloud deployment.
   `prometheus_client` multiprocess mode.
 - **Baseline mode** for benchmarks: `FAILOVER_ENABLED=false docker compose up -d gateway worker`.
 - **Stop:** `make down` keeps the data. `make reset` deletes every volume after asking for confirmation.
+- **Local use only, as configured.** Ports bind to all interfaces and Grafana defaults to admin/admin. On a
+  shared network, set `GRAFANA_ADMIN_PASSWORD`, bind ports to `127.0.0.1` in `docker-compose.yml`, and keep
+  `ADMIN_KEY` secret (the `/admin` endpoints are disabled when it is empty).
 
 ## Testing
 
@@ -230,7 +248,21 @@ The unit tests use fakeredis and fake providers, so they make no network calls. 
 | Fault injection and the admin API | `test_chaos.py` |
 | OpenAI-compatible request and error contract | `test_api_contract.py` |
 
-Against the running stack:
+### Verified against the real stack
+
+These runs used the real Redis, worker and providers (not fakes):
+
+| What | Result |
+|---|---|
+| Breaker cycle with a wrong Groq key | Opened after 10 `auth` failures; half-open after 30 s; closed after 3 successful probes. All 45 client requests returned 200, served by OpenAI while Groq was out. |
+| Breaker state across a gateway restart | The breaker stayed open after the gateway container was recreated (state lives in Redis). |
+| Job retries with every provider failing | A real worker retried 8 times with full-jitter delays (1.7, 0.7, 12.7, 30.7, 35.4, 78.3, 105.8 s), then marked the job `dead`. |
+| Idempotency | Resubmitting a job returned the same `job_id` (200, `duplicate: true`); a repeated chat call was replayed with an identical body; reusing the key with a different body returned 422. |
+| Graph RAG ingest, every provider broken | Queue depth rose to 5 and drained after recovery; a re-run changed nothing; 0 duplicate nodes. |
+| Research Assistant run, Groq broken mid-run | Completed in 48 s; 28 of 29 calls failed over to OpenAI. |
+| Outage benchmarks | Four 10-minute runs; see [Results](#results). |
+
+Commands to repeat them against the running stack:
 
 ```bash
 make check                                  # every service PASS/FAIL
