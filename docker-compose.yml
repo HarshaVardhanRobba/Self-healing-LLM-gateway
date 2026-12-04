@@ -19,6 +19,8 @@ services:
     env_file: .env
     environment:
       - REDIS_URL=redis://redis:6379/0
+      # Benchmark baseline switch: FAILOVER_ENABLED=false docker compose up -d gateway worker
+      - FAILOVER_ENABLED=${FAILOVER_ENABLED:-true}
     ports:
       - "8000:8000"
     networks:
@@ -42,6 +44,8 @@ services:
     env_file: .env
     environment:
       - REDIS_URL=redis://redis:6379/0
+      # Benchmark baseline switch: FAILOVER_ENABLED=false docker compose up -d gateway worker
+      - FAILOVER_ENABLED=${FAILOVER_ENABLED:-true}
     # Metrics on :9101 stay internal (scraped by Prometheus over the compose network).
     depends_on:
       redis:

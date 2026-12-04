@@ -4,10 +4,8 @@
 PY := $(if $(wildcard .venv/Scripts/python.exe),.venv/Scripts/python,.venv/bin/python)
 GATEWAY ?= http://localhost:8000
 PROVIDER ?= groq
-# Reads ADMIN_KEY from .env at run time (not via `include`, so special characters are safe).
-ADMIN_KEY_CMD = grep '^ADMIN_KEY=' .env | cut -d= -f2- | tr -d '\r'
 
-.PHONY: help up down logs ps test smoke check chaos-break chaos-clear loadtest reset
+.PHONY: help up down logs ps test smoke check chaos-break chaos-clear loadtest bench bench-all bench-report reset
 
 help:
 	@echo "make up            build and start the whole stack (detached)"
@@ -17,9 +15,12 @@ help:
 	@echo "make ps            list services and health"
 	@echo "make test          run the test suite in the local venv"
 	@echo "make smoke         smoke test against the running gateway"
-	@echo "make chaos-break   force PROVIDER=$(PROVIDER) to fail (needs step 3D chaos endpoints)"
+	@echo "make chaos-break   100% server_error on PROVIDER=$(PROVIDER) (see scripts/chaos.sh for more)"
 	@echo "make chaos-clear   stop all injected faults"
-	@echo "make loadtest      steady traffic for the benchmark (needs scripts/loadgen.py)"
+	@echo "make loadtest      5 req/s for 10 minutes, prints availability and p95"
+	@echo "make bench         one outage run (VARIANT=errors|latency FAILOVER=true|false)"
+	@echo "make bench-all     all four runs (~45 min), then fill the README table"
+	@echo "make bench-report  recompute numbers and the README table from bench/"
 	@echo "make reset         stop and DELETE all data volumes"
 
 up:
@@ -45,19 +46,31 @@ check:
 	bash scripts/check_stack.sh
 
 chaos-break:
-	@key=$$($(ADMIN_KEY_CMD)); \
-	curl -fsS -X POST -H "X-Admin-Key: $$key" -H "Content-Type: application/json" \
-	  -d '{"error_rate": 1.0}' $(GATEWAY)/admin/chaos/$(PROVIDER) \
-	  || { echo "chaos endpoint not available yet (step 3D)"; exit 1; }
+	bash scripts/chaos.sh break $(PROVIDER)
 
 chaos-clear:
-	@key=$$($(ADMIN_KEY_CMD)); \
-	curl -fsS -X DELETE -H "X-Admin-Key: $$key" $(GATEWAY)/admin/chaos \
-	  || { echo "chaos endpoint not available yet (step 3D)"; exit 1; }
+	bash scripts/chaos.sh clear all
 
 loadtest:
-	@test -f scripts/loadgen.py || { echo "scripts/loadgen.py not written yet"; exit 1; }
 	$(PY) scripts/loadgen.py --rps 5 --seconds 600
+
+# One benchmark run: VARIANT=errors|latency, FAILOVER=true|false (see scripts/chaos_demo.sh).
+VARIANT ?= errors
+FAILOVER ?= true
+RPS ?= 5
+bench:
+	bash scripts/chaos_demo.sh --variant $(VARIANT) --failover $(FAILOVER) --provider $(PROVIDER) --rps $(RPS)
+
+# All four runs (about 45 minutes), then fill the README table.
+bench-all:
+	bash scripts/chaos_demo.sh --variant errors --failover false --provider $(PROVIDER) --rps $(RPS)
+	bash scripts/chaos_demo.sh --variant errors --failover true --provider $(PROVIDER) --rps $(RPS)
+	bash scripts/chaos_demo.sh --variant latency --failover false --provider $(PROVIDER) --rps $(RPS)
+	bash scripts/chaos_demo.sh --variant latency --failover true --provider $(PROVIDER) --rps $(RPS)
+	$(PY) scripts/bench_report.py bench/*/ --update-readme --rps $(RPS)
+
+bench-report:
+	$(PY) scripts/bench_report.py bench/*/ --update-readme --rps $(RPS)
 
 reset:
 	@echo "WARNING: this stops the stack and DELETES all volumes: Redis (breakers, jobs, usage),"
