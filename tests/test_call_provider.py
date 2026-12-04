@@ -55,6 +55,7 @@ async def test_success(monkeypatch, outcomes):
     assert result.cost_usd == pytest.approx(0.0123)
     assert result.latency_ms >= 0
     assert seen["model"] == DEP.model and seen["num_retries"] == 0 and seen["max_tokens"] == 5
+    assert seen["drop_params"] is True  # unsupported params are dropped per provider, not a 400
     assert [o[:3] for o in outcomes] == [(DEP.provider, "fast", "success")]
 
 

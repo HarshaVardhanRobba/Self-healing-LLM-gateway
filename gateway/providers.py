@@ -118,18 +118,23 @@ async def call_provider(
     def elapsed_ms() -> float:
         return (time.perf_counter() - started) * 1000
 
-    try:
+    async def attempt() -> Any:
+        # Chaos runs inside the timeout, so injected latency above timeout_s is a real timeout.
         await chaos.maybe_inject(dep.provider)
-        resp = await asyncio.wait_for(
-            litellm.acompletion(
-                model=dep.model,
-                messages=messages,
-                api_base=dep.api_base,
-                num_retries=0,
-                **params,
-            ),
-            timeout=cls.timeout_s,
+        return await litellm.acompletion(
+            model=dep.model,
+            messages=messages,
+            api_base=dep.api_base,
+            num_retries=0,
+            # A client's params target the class, not one provider. Drop the ones this
+            # model rejects (e.g. temperature=0 on a reasoning model) instead of failing:
+            # otherwise a failover to that provider turns an outage into a 400.
+            drop_params=True,
+            **params,
         )
+
+    try:
+        resp = await asyncio.wait_for(attempt(), timeout=cls.timeout_s)
     except asyncio.CancelledError:
         # A cancelled hedge isn't the provider's fault: record nothing.
         raise

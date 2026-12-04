@@ -10,15 +10,17 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException
 
-from gateway import breaker, health, hooks, idempotency, jobs, metrics, usage  # noqa: F401 - metrics registers the collectors
+from gateway import breaker, chaos, health, hooks, idempotency, jobs, metrics, usage  # noqa: F401 - metrics registers the collectors
 from gateway.config import ADMIN_KEY, API_KEYS, PROVIDERS, REQUEST_CLASSES
 from gateway.providers import CallResult, ProviderError
 from gateway.redis_client import close_redis, ping_redis
@@ -202,6 +204,43 @@ async def admin_reset_breaker(provider: str) -> dict:
     b = breaker.get_breaker(provider)
     await b.reset()
     return await b.describe()
+
+
+class ChaosBody(BaseModel):
+    """POST /admin/chaos/{provider}. Unknown fields are rejected so typos don't silently do nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    error_rate: float = Field(ge=0, le=1)
+    latency_ms: int = Field(default=0, ge=0, le=120_000)
+    error_type: Literal["rate_limit", "timeout", "server_error", "connection", "auth", "content_filter"] = "server_error"
+    duration_s: int | None = Field(default=None, gt=0, le=86_400)  # None = until cleared
+
+
+def _known_provider(provider: str) -> None:
+    if provider not in PROVIDERS:
+        raise openai_error(404, f"Unknown provider {provider!r}. Valid: {', '.join(PROVIDERS)}.",
+                           "invalid_request_error", "unknown_provider")
+
+
+@app.get("/admin/chaos", dependencies=[Depends(require_admin)])
+async def admin_get_chaos() -> dict:
+    """Active chaos per provider (null = none)."""
+    return {p: await chaos.get_chaos(p) for p in PROVIDERS}
+
+
+@app.post("/admin/chaos/{provider}", dependencies=[Depends(require_admin)])
+async def admin_set_chaos(provider: str, body: ChaosBody) -> dict:
+    _known_provider(provider)
+    settings = await chaos.set_chaos(provider, body.error_rate, body.latency_ms, body.error_type, body.duration_s)
+    return {"provider": provider, "chaos": settings}
+
+
+@app.delete("/admin/chaos/{provider}", dependencies=[Depends(require_admin)])
+async def admin_clear_chaos(provider: str) -> dict:
+    _known_provider(provider)
+    removed = await chaos.clear_chaos(provider)
+    return {"provider": provider, "chaos": None, "was_active": removed}
 
 
 @app.post("/v1/chat/completions")
