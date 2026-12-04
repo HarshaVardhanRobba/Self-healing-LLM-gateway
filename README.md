@@ -45,7 +45,7 @@ detection and recovery scale with traffic, as noted under each table.
 - **Detection:** the breaker did not open during the outage.
 - **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 1 of 240 requests (0.4%) were hedged, so total `fast` spend rises by up to 0.4%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
 
-Reproduce: `./scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.
+Reproduce: `bash scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.
 
 ### End-to-end with the real projects
 
@@ -154,49 +154,98 @@ Found while evaluating against real providers and the two client projects:
 
 ## Quick start
 
-**Requirements:** Python 3.13.5, Docker with Compose v2, and API keys for Groq, OpenAI and Gemini.
+**You need:** Git, Docker with Compose v2 (Docker Desktop on Windows and macOS), and API keys for Groq,
+OpenAI and Gemini. Python 3.13 is only needed to run the tests and the benchmark scripts on the host.
+
+Repository: https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway
+
+### Linux and macOS
 
 ```bash
-git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git && cd Self-healing-LLM-gateway
-cp .env.example .env    # fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
-docker network create llm-net   # once per machine; `make up` creates it if missing
-make up                 # build and start redis, gateway, worker, prometheus, grafana
-make check              # PASS/FAIL for every service
+git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git
+cd Self-healing-LLM-gateway
+cp .env.example .env          # then fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
+make up                       # creates the llm-net network once, builds and starts all five services
+make check                    # PASS/FAIL for every service
 ```
 
-Then open the dashboard: http://localhost:3000/d/llm-gateway (Dashboards -> LLM Gateway ->
-Self-Healing LLM Gateway; login from `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, default admin/admin).
+Send a request (use a key from `GATEWAY_KEYS`):
 
-No `make`? Use `docker compose up -d --build` and `bash scripts/check_stack.sh`. On Windows,
-`winget install ezwinports.make` (or `choco install make`) adds it; run the targets from Git Bash.
-`make help` lists the rest (`logs`, `ps`, `test`, `smoke`, `reset`, ...).
+```bash
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer <tenant-key>" \
+  -H "X-Feature: smoke-test" -H "X-Request-Id: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 200}'
+```
 
-**Client projects.** Only the `gateway` service joins the external `llm-net` network (Redis,
-worker, Prometheus and Grafana stay private). A client's API container joins `llm-net` too and
-calls `http://gateway:8000/v1`; on the host it uses `http://localhost:8000/v1`. Each client sends
-its own tenant key from `GATEWAY_KEYS` as `Authorization: Bearer <key>`.
+Python environment for tests and scripts:
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+make test
+```
+
+`make help` lists the other targets (`logs`, `ps`, `smoke`, `bench`, `reset`, ...).
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git
+cd Self-healing-LLM-gateway
+Copy-Item .env.example .env   # then edit .env: provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
+docker network create llm-net # once per machine
+docker compose up -d --build  # builds and starts all five services
+bash scripts/check_stack.sh   # PASS/FAIL for every service (bash comes with Git for Windows)
+```
+
+Send a request (use a key from `GATEWAY_KEYS`):
+
+```powershell
+$headers = @{
+  "Authorization" = "Bearer <tenant-key>"
+  "X-Feature"     = "smoke-test"
+  "X-Request-Id"  = [guid]::NewGuid().ToString()
+}
+$body = '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 200}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/chat/completions `
+  -Headers $headers -ContentType "application/json" -Body $body
+```
+
+Python environment for tests and scripts:
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python -m pytest
+```
+
+The `.sh` scripts and the Makefile need a POSIX shell: run them from **Git Bash**. For `make`, install it
+once with `winget install ezwinports.make` (or `choco install make`); without it, use the `docker compose`
+and `bash scripts/...` commands shown here.
+
+### Then
 
 | Service | URL |
 |---|---|
 | Gateway API docs | http://localhost:8000/docs |
+| Grafana dashboard | http://localhost:3000/d/llm-gateway (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, admin/admin by default) |
 | Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 |
 
-**Send a request** (with any OpenAI client, or curl):
+`fast` uses reasoning models on some providers, so keep `max_tokens` at a few hundred: with a tiny budget the
+answer can come back empty.
 
-```bash
-curl localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer <tenant-key>" \
-  -H "X-Feature: smoke-test" -H "X-Request-Id: $(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 20}'
-```
+**Client projects.** Only the `gateway` service joins the external `llm-net` network (Redis, worker, Prometheus
+and Grafana stay private). A client's API container joins `llm-net` too and calls `http://gateway:8000/v1`; on
+the host it uses `http://localhost:8000/v1`. Each client sends its own tenant key from `GATEWAY_KEYS` as
+`Authorization: Bearer <key>`.
 
-**Reproduce the benchmark** (about 11 minutes per run):
+**Reproduce the benchmark** (about 11 minutes per run; Linux/macOS terminal, or Git Bash on Windows):
 
 ```bash
 make bench-all RPS=0.4        # errors and latency outages, baseline and gateway; then fills the README table
-# one run:   ./scripts/chaos_demo.sh --variant errors --failover true --rps 0.4
+# one run:   bash scripts/chaos_demo.sh --variant errors --failover true --rps 0.4
 # load only: make loadtest     (5 req/s for 10 minutes; prints availability and p95)
 ```
 
@@ -212,9 +261,10 @@ The stack runs on one machine with Docker Compose. There is no cloud deployment.
 | `prometheus` | `prom/prometheus` | 9090 | volume `prometheus-data` |
 | `grafana` | `grafana/grafana`, provisioned datasource and dashboard | 3000 | volume `grafana-data` |
 
-- **Start / update:** `make up` (creates `llm-net` if missing, then `docker compose up -d --build`). Every
+- **Start / update:** `make up`, or without make: `docker network create llm-net` (once) and
+  `docker compose up -d --build`. Every
   service has `restart: unless-stopped`, and gateway/worker wait for a healthy Redis, Grafana for Prometheus.
-- **Check:** `make check` prints PASS/FAIL for the gateway, metrics, Redis, both Prometheus targets, Grafana and
+- **Check:** `make check` (or `bash scripts/check_stack.sh`) prints PASS/FAIL for the gateway, metrics, Redis, both Prometheus targets, Grafana and
   the dashboard.
 - **Configuration** comes from `.env` (see [Configuration](#configuration)). `.env` is read when a container is
   created, so after editing it run `docker compose up -d --force-recreate gateway worker` (a plain restart keeps
@@ -224,7 +274,8 @@ The stack runs on one machine with Docker Compose. There is no cloud deployment.
 - **One uvicorn process.** Prometheus counters live in process memory; more than one worker process would need
   `prometheus_client` multiprocess mode.
 - **Baseline mode** for benchmarks: `FAILOVER_ENABLED=false docker compose up -d gateway worker`.
-- **Stop:** `make down` keeps the data. `make reset` deletes every volume after asking for confirmation.
+- **Stop:** `make down` (`docker compose down`) keeps the data. `make reset` (`docker compose down -v`) deletes
+  every volume; `make reset` asks for confirmation first.
 - **Local use only, as configured.** Ports bind to all interfaces and Grafana defaults to admin/admin. On a
   shared network, set `GRAFANA_ADMIN_PASSWORD`, bind ports to `127.0.0.1` in `docker-compose.yml`, and keep
   `ADMIN_KEY` secret (the `/admin` endpoints are disabled when it is empty).
@@ -232,8 +283,14 @@ The stack runs on one machine with Docker Compose. There is no cloud deployment.
 ## Testing
 
 ```bash
-make test          # or: pytest   (192 tests, about 15 s; no API keys or running services needed)
+make test                            # Linux/macOS (or: .venv/bin/python -m pytest)
 ```
+
+```powershell
+.venv\Scripts\python -m pytest       # Windows
+```
+
+192 tests, about 15 s; no API keys or running services needed.
 
 The unit tests use fakeredis and fake providers, so they make no network calls. They cover:
 
@@ -262,12 +319,13 @@ These runs used the real Redis, worker and providers (not fakes):
 | Research Assistant run, Groq broken mid-run | Completed in 48 s; 28 of 29 calls failed over to OpenAI. |
 | Outage benchmarks | Four 10-minute runs; see [Results](#results). |
 
-Commands to repeat them against the running stack:
+Commands to repeat them against the running stack (Linux/macOS terminal, or Git Bash on Windows; the
+Python scripts use the project's `.venv`):
 
 ```bash
 make check                                  # every service PASS/FAIL
 make smoke                                  # one request per class, plus error cases
-./scripts/chaos.sh break groq 180           # 100% errors on Groq for 3 minutes; ./scripts/chaos.sh status | clear all
+bash scripts/chaos.sh break groq 180        # 100% errors on Groq for 3 minutes; then: status | clear all
 make bench-all RPS=0.4                      # the benchmark behind the Results table
 python scripts/e2e_research.py              # Research Assistant run with Groq broken halfway
 python scripts/e2e_ingest.py --query '...'  # Graph RAG ingest with every provider broken

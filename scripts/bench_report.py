@@ -249,7 +249,7 @@ def readme_section(summaries: list[dict]) -> str:
         if notes:
             lines += [""] + [f"- {n}" for n in notes]
         lines.append("")
-    lines.append("Reproduce: `./scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, "
+    lines.append("Reproduce: `bash scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, "
                  "then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.")
     lines.append("")
     return "\n".join(lines)
