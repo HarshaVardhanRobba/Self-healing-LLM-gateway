@@ -3,7 +3,7 @@
 # Local venv Python (Windows or Unix layout).
 PY := $(if $(wildcard .venv/Scripts/python.exe),.venv/Scripts/python,.venv/bin/python)
 GATEWAY ?= http://localhost:8000
-PROVIDER ?= groq
+PROVIDER ?= nvidia_nim
 
 .PHONY: help up down logs ps test smoke check chaos-break chaos-clear loadtest bench bench-all bench-report reset
 

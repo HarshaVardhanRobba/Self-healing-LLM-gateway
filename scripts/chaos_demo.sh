@@ -8,7 +8,7 @@
 # Timeline (defaults): load at 5 req/s for 600 s; healthy for 120 s; then PROVIDER gets
 # 100% server_error (or 12 s latency) for 180 s; then chaos is cleared and load continues.
 #
-# Options: --variant errors|latency  --failover true|false  --provider groq (or a list: openai,gemini)
+# Options: --variant errors|latency  --failover true|false  --provider nvidia_nim (or a list: openai,gemini)
 #          --request-class fast  --rps 5  --total 600  --healthy 120  --outage 180  --latency-ms 12000
 #
 # Results go to bench/<utc-time>-<variant>-<mode>-<rps>rps/: requests.jsonl, phases.json, gateway.log,
@@ -17,7 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VARIANT=errors FAILOVER=true PROVIDER=groq CLASS=fast RPS=5 TOTAL=600 HEALTHY=120 OUTAGE=180 LATENCY_MS=12000
+VARIANT=errors FAILOVER=true PROVIDER=nvidia_nim CLASS=fast RPS=5 TOTAL=600 HEALTHY=120 OUTAGE=180 LATENCY_MS=12000
 while [ $# -gt 0 ]; do
   case "$1" in
     --variant) VARIANT=$2 ;;        --failover) FAILOVER=$2 ;;   --provider) PROVIDER=$2 ;;
@@ -40,7 +40,7 @@ done
 
 MODE=$([ "$FAILOVER" = true ] && echo gateway || echo baseline)
 OUT="bench/$(date -u +%Y%m%dT%H%M%SZ)-$VARIANT-$MODE-${RPS}rps"
-[ "$PROVIDER" = groq ] || OUT="$OUT-${PROVIDER//,/+}"
+[ "$PROVIDER" = nvidia_nim ] || OUT="$OUT-${PROVIDER//,/+}"
 mkdir -p "$OUT"
 now() { "$PY" -c "import time; print(f'{time.time():.3f}')"; }
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
