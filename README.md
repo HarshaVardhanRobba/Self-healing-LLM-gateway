@@ -20,41 +20,41 @@ It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRo
 
 ## Results
 
-Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py`. The runs use 0.4 req/s because the
-free-tier provider accounts rate-limit at 5 req/s (a 5 req/s trial measured rate limits, not the outage);
+Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py` at 0.4 req/s. The provider accounts are on free tiers (NVIDIA's free endpoint
+is reported at about 40 requests per minute), so a much higher rate measures rate limits, not the outage;
 detection and recovery scale with traffic, as noted under each table.
 
-10-minute load test at 0.4 req/s (`fast` class), with Groq forced to 100% errors from minute 2 to minute 5.
+10-minute load test at 0.4 req/s (`fast` class), with NVIDIA NIM forced to 100% errors from minute 2 to minute 5.
 
 | Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
 |---|---|---|---|---|---|---|
-| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 0.5 s | n/a | n/a | n/a |
-| **Self-healing gateway** | **100.0%** | **100.0%** | 1.4 s | 30.0 s | 138.6 s | 3.3% hedged, up to +3.3% spend |
+| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 0.3 s | n/a | n/a | n/a |
+| **Self-healing gateway** | **100.0%** | **100.0%** | 1.0 s | 30.0 s | 47.7 s | none hedged, no extra spend |
 
-- **p95 trade-off:** p95 during the outage is 2.1 s with the gateway vs 0.1 s without it (overall 1.4 s vs 0.5 s). Until the breaker opens, a request first tries the broken provider and then the next one, so p95 rises. Without failover those requests are fast only because they fail at once.
+- **p95 trade-off:** p95 during the outage is 1.5 s with the gateway vs 0.1 s without it (overall 1.0 s vs 0.3 s). Until the breaker opens, a request first tries the broken provider and then the next one, so p95 rises. Without failover those requests are fast only because they fail at once.
 - **Detection** needs at least 10 calls to the provider in the 60 s window, so at 0.4 req/s it takes about 25 s of traffic; at 5 req/s that is about 2 s.
 - **Recovery** needs the 30 s cooldown to end and then 3 successful probes, and probes are only 10% of traffic: at 0.4 req/s that is one probe every 25 s, so about 75 s of probing after the cooldown (and more when a cooldown is still running at the moment the outage clears). At 5 req/s the same takes about 36 s.
-- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 8 of 240 requests (3.3%) were hedged, so total `fast` spend rises by up to 3.3%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
+- **Hedge overhead:** no request was hedged (every call finished before the 1.5 s hedge delay), so hedging added no cost.
 
-10-minute load test at 0.4 req/s (`fast` class), with Groq forced to 12 s added latency from minute 2 to minute 5.
+10-minute load test at 0.4 req/s (`fast` class), with NVIDIA NIM forced to 12 s added latency from minute 2 to minute 5.
 
 | Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
 |---|---|---|---|---|---|---|
-| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 10.0 s | n/a | n/a | n/a |
-| **Self-healing gateway** | **100.0%** | **100.0%** | 2.7 s | n/a | n/a | 30.0% hedged, up to +30.0% spend |
+| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 70.0% | 10.0 s | n/a | n/a | n/a |
+| **Self-healing gateway** | **100.0%** | **100.0%** | 2.4 s | n/a | n/a | 30.4% hedged; spend not measurable (free provider) |
 
-- **p95 trade-off:** p95 during the outage is 3.1 s with the gateway vs 10.0 s without it (overall 2.7 s vs 10.0 s). Without failover every request waits for the class timeout and then fails. With the gateway the hedge answers from another provider after 1.5 s, so p95 is the hedge delay plus one call.
+- **p95 trade-off:** p95 during the outage is 2.6 s with the gateway vs 10.0 s without it (overall 2.4 s vs 10.0 s). Without failover every request waits for the class timeout and then fails. With the gateway the hedge answers from another provider after 1.5 s, so p95 is the hedge delay plus one call.
 - **Detection:** the breaker did not open. On the `fast` class the hedge answers after 1.5 s and the slow call is cancelled, and cancelled calls are not counted against the provider, so its latency never reaches the breaker. Availability holds because every request is hedged.
-- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 72 of 240 requests (30.0%) were hedged, so total `fast` spend rises by up to 30.0%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
+- **Hedge overhead:** 73 of 240 requests (30.4%) fired a hedge. A hedge calls a second provider and cancels the slower call, so a hedged request is billed twice when both providers charge. Here the cancelled call went to NVIDIA NIM, a free provider that LiteLLM has no price for (recorded as $0), so the extra spend cannot be measured. On a paid provider it would be up to 30.4% of `fast` spend. The visible cost is latency: each hedged request waits the 1.5 s hedge delay.
 
 10-minute load test at 0.4 req/s (`fast` class), with OpenAI and Gemini forced to 100% errors from minute 2 to minute 5.
 
 | Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
 |---|---|---|---|---|---|---|
-| **Self-healing gateway** | **100.0%** | **100.0%** | 0.4 s | n/a | n/a | 0.4% hedged, up to +0.4% spend |
+| **Self-healing gateway** | **100.0%** | **100.0%** | 0.4 s | n/a | n/a | none hedged, no extra spend |
 
-- **Detection:** the breaker did not open during the outage.
-- **Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are called and the loser is cancelled after it may already have been billed. 1 of 240 requests (0.4%) were hedged, so total `fast` spend rises by up to 0.4%. That is an upper bound: the cancelled call is assumed billed in full, because its real cost is never reported back. The trade-off is latency: without the hedge those requests would wait for the slow provider.
+- **Detection:** the broken providers were only backups and received almost no traffic, so their breakers had nothing to judge. Callers were unaffected.
+- **Hedge overhead:** no request was hedged (every call finished before the 1.5 s hedge delay), so hedging added no cost.
 
 Reproduce: `bash scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.
 
