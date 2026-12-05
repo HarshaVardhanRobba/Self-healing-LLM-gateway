@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = {"groq": "Groq", "openai": "OpenAI", "gemini": "Gemini"}
+NAMES = {"nvidia_nim": "NVIDIA NIM", "openai": "OpenAI", "gemini": "Gemini"}
 LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z\s+(.*)$")
 
 
@@ -161,10 +161,11 @@ def latest(summaries: list[dict], variant: str, mode: str, provider: str) -> dic
 def readme_section(summaries: list[dict]) -> str:
     lines = ["## Results", ""]
     rates = sorted({s["rps"] for s in summaries if s.get("rps") is not None})
-    if rates == [0.4]:
+    if rates and max(rates) < 5:
         lines += [
-            "Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py`. The runs use 0.4 req/s because the",
-            "free-tier provider accounts rate-limit at 5 req/s (a 5 req/s trial measured rate limits, not the outage);",
+            "Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py` at "
+            f"{', '.join(f'{r:g}' for r in rates)} req/s. The provider accounts are on free tiers (NVIDIA's free endpoint",
+            "is reported at about 40 requests per minute), so a much higher rate measures rate limits, not the outage;",
             "detection and recovery scale with traffic, as noted under each table.",
             "",
         ]
