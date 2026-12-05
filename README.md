@@ -1,21 +1,23 @@
 # Self-Healing LLM Gateway
 
-An OpenAI-compatible gateway that sends every LLM call across three providers (Groq, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
+An OpenAI-compatible gateway that sends every LLM call across three providers (NVIDIA NIM, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
 
 It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRobba/Multi-agent-research-assistance) and [Graph RAG](https://github.com/HarshaVardhanRobba/Graph-Rag) projects.
 
 **Measured, not claimed:** [benchmark under a provider outage](#results) · [end-to-end runs with both projects](#end-to-end-with-the-real-projects) · [live tests on real Redis and providers](#verified-against-the-real-stack)
 <!-- Demo video (90 s): add the link here once recorded. -->
 
-**Results at a glance** (Groq, the first-choice provider, taken down for 3 of 10 minutes; details below):
+**Results at a glance** (NVIDIA NIM, the first-choice provider, taken down for 3 of 10 minutes; details below):
 
 | | Single provider | Self-healing gateway |
 |---|---|---|
 | Availability during a 100%-error outage | 0% | **100%** |
 | Availability during a 12 s latency outage | 0% | **100%** |
-| p95 latency over the whole run, error / latency outage | 0.5 s / 10.0 s | 1.4 s / 2.7 s |
-| Research Assistant run with Groq broken mid-run | n/a | **completed**, 28 of 29 calls failed over |
-| Graph RAG ingest with every provider broken for 90 s | n/a | **completed after recovery**, 0 duplicate nodes |
+| p95 latency over the whole run, error / latency outage | 0.3 s / 10.0 s | 1.0 s / 2.4 s |
+| Research Assistant run with the first-choice provider broken mid-run † | n/a | **completed**, 28 of 29 calls failed over |
+| Graph RAG ingest with every provider broken for 90 s † | n/a | **completed after recovery**, 0 duplicate nodes |
+
+† Measured earlier, when Groq was the first-choice provider; the gateway is unchanged apart from the provider slot.
 
 
 ## Results
@@ -60,6 +62,9 @@ Reproduce: `bash scripts/chaos_demo.sh [--variant latency] [--failover false] [-
 
 ### End-to-end with the real projects
 
+Both runs were measured earlier, when Groq was the first-choice provider (the gateway has not changed apart from
+the provider slot, now NVIDIA NIM).
+
 **Research Assistant, Groq broken mid-run** (`scripts/e2e_research.py`): the run still completed, in 48 s.
 The planner was served by Groq. After the break, Groq's breaker opened within 9 s, and the researcher
 (24 calls), supervisor (3) and writer (1) were all served by OpenAI: 29 gateway calls, 28 failovers,
@@ -77,16 +82,16 @@ Paper 32, ...), with 0 nodes sharing an id and one job per Idempotency-Key (9 jo
 
 Add the PNGs under docs/screenshots/, then remove this comment wrapper.
 
-![Grafana during a Groq outage: circuit state turns red, traffic reroutes, availability stays at 100%](docs/screenshots/dashboard-outage.png)
+![Grafana during an NVIDIA NIM outage: circuit state turns red, traffic reroutes, availability stays at 100%](docs/screenshots/dashboard-outage.png)
 ![Breaker recovery: half-open probes, then closed](docs/screenshots/dashboard-recovery.png)
 ![scripts/check_stack.sh: every service PASS](docs/screenshots/check-stack.png)
-![Research Assistant run finishing through a Groq outage (scripts/e2e_research.py)](docs/screenshots/e2e-research.png)
+![Research Assistant run finishing through a provider outage (scripts/e2e_research.py)](docs/screenshots/e2e-research.png)
 -->
 
 ## Architecture
 
 ```
-Project 2: Research Assistant ─┐            ┌── Groq
+Project 2: Research Assistant ─┐            ┌── NVIDIA NIM
 Project 1: Graph RAG ──────────┼─► Gateway ─┼── OpenAI       (via LiteLLM)
 Load generator ────────────────┘   FastAPI  └── Gemini
                                      │
@@ -136,6 +141,15 @@ Found while evaluating against real providers and the two client projects:
 
 - **Groq reports a different model name than the one we send**, so LiteLLM's price lookup failed and Groq
   calls were recorded at $0. Fixed: the gateway prices by the model it sent.
+- **Free tiers shaped the benchmark.** Groq allows 30 requests a minute and 1,000 a day, enough for one benchmark
+  set a day. A Cohere trial key allows 20 calls a minute and 1,000 a month, and a 0.4 req/s run was rate-limited
+  within a minute. A Mistral account with no API plan answered every call with `402`. NVIDIA NIM's free endpoint
+  worked. 5 req/s is 300 requests a minute, above every free tier, so the benchmark runs at 0.4 req/s.
+- **Not every free model suits the `fast` class.** On NVIDIA's endpoint `mistral-large-4` returned empty answers with
+  `max_tokens=20` (reasoning used the budget), `glm-5.3-flash` timed out on every call, and several catalog models
+  returned 404 for this account. The benchmark uses small non-reasoning Nemotron models, which answer in about 0.2 s.
+- **Free models have no price in LiteLLM**, so their calls record $0. Spend and hedge-cost figures cannot be
+  measured for them.
 - **Provider-specific parameters.** Failing over to OpenAI's reasoning model with `temperature=0` was a
   `400` and a failed job. Fixed: the gateway sends `drop_params=True`, so LiteLLM drops what a model rejects.
 - **Tool calling differs by provider.** Groq's `gpt-oss` models sometimes ignore a required tool call and return
@@ -210,7 +224,7 @@ hardened default configuration (see the table below). As shipped, the stack is m
 
 ## Quick start
 
-**You need:** Git, Docker with Compose v2 (Docker Desktop on Windows and macOS), and API keys for Groq,
+**You need:** Git, Docker with Compose v2 (Docker Desktop on Windows and macOS), and API keys for NVIDIA NIM,
 OpenAI and Gemini. Python 3.13 is only needed to run the tests and the benchmark scripts on the host.
 
 Repository: https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway
@@ -367,13 +381,15 @@ These runs used the real Redis, worker and providers (not fakes):
 
 | What | Result |
 |---|---|
-| Breaker cycle with a wrong Groq key | Opened after 10 `auth` failures; half-open after 30 s; closed after 3 successful probes. All 45 client requests returned 200, served by OpenAI while Groq was out. |
+| Breaker cycle with a wrong key for the first provider † | Opened after 10 `auth` failures; half-open after 30 s; closed after 3 successful probes. All 45 client requests returned 200, served by OpenAI while Groq was out. |
 | Breaker state across a gateway restart | The breaker stayed open after the gateway container was recreated (state lives in Redis). |
 | Job retries with every provider failing | A real worker retried 8 times with full-jitter delays (1.7, 0.7, 12.7, 30.7, 35.4, 78.3, 105.8 s), then marked the job `dead`. |
 | Idempotency | Resubmitting a job returned the same `job_id` (200, `duplicate: true`); a repeated chat call was replayed with an identical body; reusing the key with a different body returned 422. |
-| Graph RAG ingest, every provider broken | Queue depth rose to 5 and drained after recovery; a re-run changed nothing; 0 duplicate nodes. |
-| Research Assistant run, Groq broken mid-run | Completed in 48 s; 28 of 29 calls failed over to OpenAI. |
-| Outage benchmarks | Four 10-minute runs; see [Results](#results). |
+| Graph RAG ingest, every provider broken † | Queue depth rose to 5 and drained after recovery; a re-run changed nothing; 0 duplicate nodes. |
+| Research Assistant run, first provider broken mid-run † | Completed in 48 s; 28 of 29 calls failed over to OpenAI. |
+| Outage benchmarks | Five 10-minute runs on NVIDIA NIM, OpenAI and Gemini; see [Results](#results). |
+
+† Run earlier, when Groq was the first-choice provider.
 
 Commands to repeat them against the running stack (Linux/macOS terminal, or Git Bash on Windows; the
 Python scripts use the project's `.venv`):
@@ -381,9 +397,9 @@ Python scripts use the project's `.venv`):
 ```bash
 make check                                  # every service PASS/FAIL
 make smoke                                  # one request per class, plus error cases
-bash scripts/chaos.sh break groq 180        # 100% errors on Groq for 3 minutes; then: status | clear all
+bash scripts/chaos.sh break nvidia_nim 180  # 100% errors on NVIDIA NIM for 3 minutes; then: status | clear all
 make bench-all RPS=0.4                      # the benchmark behind the Results table
-python scripts/e2e_research.py              # Research Assistant run with Groq broken halfway
+python scripts/e2e_research.py --provider nvidia_nim   # Research Assistant run with NVIDIA NIM broken halfway
 python scripts/e2e_ingest.py --query '...'  # Graph RAG ingest with every provider broken
 ```
 
@@ -414,8 +430,8 @@ Set in `.env` (copy `.env.example`):
 
 | Variable | Purpose |
 |---|---|
-| `GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Provider keys |
-| `<PROVIDER>_FAST_MODEL`, `<PROVIDER>_SMART_MODEL` | The real model behind each request class, per provider |
+| `NVIDIA_NIM_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Provider keys (NVIDIA's free endpoint: build.nvidia.com) |
+| `<PROVIDER>_FAST_MODEL`, `<PROVIDER>_SMART_MODEL` | The real model behind each request class, per provider (`NVIDIA_NIM_FAST_MODEL=nvidia/nemotron-3.5-bolt-e4b`, `NVIDIA_NIM_SMART_MODEL=nvidia/nemotron-3-ultra-550b-a55b`) |
 | `GATEWAY_KEYS` | Tenants, as `tenant:key,tenant:key` (`research-assistant`, `graph-rag`, `loadtest`) |
 | `ADMIN_KEY` | Secret for `/admin/*`; admin endpoints are disabled when empty |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | Grafana login (admin/admin by default) |
