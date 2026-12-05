@@ -121,7 +121,17 @@ def analyse(run: Path) -> dict:
     avg_cost = total_cost / len(ok) if ok else 0
     s["hedges"] = hedges
     s["hedge_rate"] = hedges / len(requests) if requests else None
-    s["hedge_extra_spend"] = (hedges * avg_cost / total_cost) if total_cost else None
+    # Is the hedged provider billed? If its successful calls all cost $0 (a free tier, or a model LiteLLM
+    # has no price for), the cancelled call's cost can't be measured.
+    primary_billed = any(r.get("cost_usd", 0) > 0 for r in ok if r.get("provider") == providers[0])
+    s["primary_name"] = NAMES.get(providers[0], providers[0])
+    s["spend_measurable"] = hedges == 0 or primary_billed
+    if hedges == 0:
+        s["hedge_extra_spend"] = 0.0
+    elif primary_billed and total_cost:
+        s["hedge_extra_spend"] = hedges * avg_cost / total_cost
+    else:
+        s["hedge_extra_spend"] = None
     s["cost_usd"] = round(total_cost, 6)
     return s
 
@@ -130,6 +140,10 @@ def hedge_cell(s: dict) -> str:
     """Hedge overhead column: share of requests hedged and the extra spend (upper bound)."""
     if s["mode"] != "gateway" or s["request_class"] != "fast":
         return "n/a"
+    if s["hedges"] == 0:
+        return "none hedged, no extra spend"
+    if not s["spend_measurable"]:
+        return f"{pct(s['hedge_rate'])} hedged; spend not measurable (free provider)"
     return f"{pct(s['hedge_rate'])} hedged, up to +{pct(s['hedge_extra_spend'])} spend"
 
 
@@ -147,7 +161,8 @@ def print_run(s: dict) -> None:
           f"   after {pct(s['after']['availability'])}")
     print(f"   p95           overall {secs(s['overall']['p95_s'])}   during outage {secs(s['outage']['p95_s'])}")
     print(f"   detect        {secs(s['time_to_detect_s'])}   recover {secs(s['time_to_recover_s'])}")
-    print(f"   hedges        {s['hedges']} ({pct(s['hedge_rate'])} of requests), extra spend {pct(s['hedge_extra_spend'])}"
+    print(f"   hedges        {s['hedges']} ({pct(s['hedge_rate'])} of requests), extra spend "
+          f"{pct(s['hedge_extra_spend']) if s['spend_measurable'] else 'not measurable'}"
           f"   total cost ${s['cost_usd']:.4f}")
     for line in s["breaker_transitions"]:
         print(f"   breaker {line}")
@@ -227,6 +242,9 @@ def readme_section(summaries: list[dict]) -> str:
                     "the slow call is cancelled, and cancelled calls are not counted against the provider, so its "
                     "latency never reaches the breaker. Availability holds because every request is hedged."
                     if variant == "latency" and gw["request_class"] == "fast" else
+                    "**Detection:** the broken providers were only backups and received almost no traffic, so their "
+                    "breakers had nothing to judge. Callers were unaffected."
+                    if "," in provider else
                     "**Detection:** the breaker did not open during the outage."
                 )
             if gw["time_to_recover_s"] is not None:
@@ -239,14 +257,30 @@ def readme_section(summaries: list[dict]) -> str:
                     f"{30 + 3 / 0.5:.0f} s."
                 )
         if gw and gw["request_class"] == "fast":
-            notes.append(
-                f"**Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are "
-                f"called and the loser is cancelled after it may already have been billed. {gw['hedges']} of "
-                f"{gw['overall']['requests']} requests ({pct(gw['hedge_rate'])}) were hedged, so total `fast` spend "
-                f"rises by up to {pct(gw['hedge_extra_spend'])}. That is an upper bound: the cancelled call is "
-                f"assumed billed in full, because its real cost is never reported back. The trade-off is "
-                f"latency: without the hedge those requests would wait for the slow provider."
-            )
+            n_req = gw["overall"]["requests"]
+            if gw["hedges"] == 0:
+                notes.append(
+                    "**Hedge overhead:** no request was hedged (every call finished before the 1.5 s hedge delay), "
+                    "so hedging added no cost."
+                )
+            elif not gw["spend_measurable"]:
+                notes.append(
+                    f"**Hedge overhead:** {gw['hedges']} of {n_req} requests ({pct(gw['hedge_rate'])}) fired a hedge. "
+                    f"A hedge calls a second provider and cancels the slower call, so a hedged request is billed "
+                    f"twice when both providers charge. Here the cancelled call went to {gw['primary_name']}, a free "
+                    f"provider that LiteLLM has no price for (recorded as $0), so the extra spend cannot be measured. "
+                    f"On a paid provider it would be up to {pct(gw['hedge_rate'])} of `fast` spend. The visible cost "
+                    f"is latency: each hedged request waits the 1.5 s hedge delay."
+                )
+            else:
+                notes.append(
+                    f"**Hedge overhead:** hedging roughly doubles spend on each hedged call, because two providers are "
+                    f"called and the loser is cancelled after it may already have been billed. {gw['hedges']} of "
+                    f"{n_req} requests ({pct(gw['hedge_rate'])}) were hedged, so total `fast` spend "
+                    f"rises by up to {pct(gw['hedge_extra_spend'])}. That is an upper bound: the cancelled call is "
+                    f"assumed billed in full, because its real cost is never reported back. The trade-off is "
+                    f"latency: without the hedge those requests would wait for the slow provider."
+                )
         if notes:
             lines += [""] + [f"- {n}" for n in notes]
         lines.append("")
