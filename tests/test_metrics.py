@@ -43,12 +43,12 @@ async def test_on_outcome_counts_and_observes_latency():
 
 
 def test_on_cost_records_cost_and_tokens():
-    base = dict(tenant="acme", feature="search", provider="groq")
+    base = dict(tenant="acme", feature="search", provider="nvidia_nim")
     cost_before = value("gw_cost_usd_total", **base)
     in_before = value("gw_tokens_total", kind="input", **base)
     out_before = value("gw_tokens_total", kind="output", **base)
 
-    hooks.on_cost("acme", "search", "groq", 0.0125, 300, 45)
+    hooks.on_cost("acme", "search", "nvidia_nim", 0.0125, 300, 45)
 
     assert value("gw_cost_usd_total", **base) == pytest.approx(cost_before + 0.0125)
     assert value("gw_tokens_total", kind="input", **base) == in_before + 300
@@ -65,9 +65,9 @@ def test_on_cost_skips_zero_values():
 
 
 def test_on_failover_counts():
-    labels = dict(from_provider="groq", to_provider="openai", request_class="smart")
+    labels = dict(from_provider="nvidia_nim", to_provider="openai", request_class="smart")
     before = value("gw_failovers_total", **labels)
-    hooks.on_failover("groq", "openai", "smart")
+    hooks.on_failover("nvidia_nim", "openai", "smart")
     assert value("gw_failovers_total", **labels) == before + 1
 
 

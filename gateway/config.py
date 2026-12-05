@@ -16,8 +16,8 @@ from dotenv import load_dotenv
 # override=False: variables already set (e.g. by docker-compose) win over .env.
 load_dotenv(override=False)
 
-Provider = Literal["groq", "openai", "gemini"]
-PROVIDERS: tuple[Provider, ...] = ("groq", "openai", "gemini")
+Provider = Literal["nvidia_nim", "openai", "gemini"]
+PROVIDERS: tuple[Provider, ...] = ("nvidia_nim", "openai", "gemini")
 
 
 def _env(name: str, default: str) -> str:
@@ -44,13 +44,13 @@ def _deployment(provider: Provider, model_name: str) -> Deployment:
 
 
 FAST_DEPLOYMENTS: dict[Provider, Deployment] = {
-    "groq": _deployment("groq", _env("GROQ_FAST_MODEL", "openai/gpt-oss-20b")),
+    "nvidia_nim": _deployment("nvidia_nim", _env("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-bolt-e4b")),
     "openai": _deployment("openai", _env("OPENAI_FAST_MODEL", "gpt-4o-mini")),
     "gemini": _deployment("gemini", _env("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")),
 }
 
 SMART_DEPLOYMENTS: dict[Provider, Deployment] = {
-    "groq": _deployment("groq", _env("GROQ_SMART_MODEL", "openai/gpt-oss-120b")),
+    "nvidia_nim": _deployment("nvidia_nim", _env("NVIDIA_NIM_SMART_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")),
     "openai": _deployment("openai", _env("OPENAI_SMART_MODEL", "gpt-6.2-sol")),
     "gemini": _deployment("gemini", _env("GEMINI_SMART_MODEL", "gemini-3.6-flash")),
 }
@@ -74,7 +74,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
     "fast": RequestClass(
         name="fast",
         deployments=(
-            FAST_DEPLOYMENTS["groq"],
+            FAST_DEPLOYMENTS["nvidia_nim"],
             FAST_DEPLOYMENTS["openai"],
             FAST_DEPLOYMENTS["gemini"],
         ),
@@ -85,7 +85,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
     "smart": RequestClass(
         name="smart",
         deployments=(
-            SMART_DEPLOYMENTS["groq"],
+            SMART_DEPLOYMENTS["nvidia_nim"],
             SMART_DEPLOYMENTS["openai"],
             SMART_DEPLOYMENTS["gemini"],
         ),
@@ -97,7 +97,7 @@ REQUEST_CLASSES: dict[ClassName, RequestClass] = {
         deployments=(
             FAST_DEPLOYMENTS["gemini"],
             FAST_DEPLOYMENTS["openai"],
-            FAST_DEPLOYMENTS["groq"],
+            FAST_DEPLOYMENTS["nvidia_nim"],
         ),
         timeout_s=120.0,
     ),

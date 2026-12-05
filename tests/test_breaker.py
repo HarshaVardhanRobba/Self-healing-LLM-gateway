@@ -20,7 +20,7 @@ from gateway.config import (
     PROBES_TO_CLOSE,
 )
 
-P = "groq"
+P = "nvidia_nim"
 T0 = 1_700_000_000.0
 
 

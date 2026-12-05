@@ -14,7 +14,7 @@ CHAT = {"model": "smart", "messages": [{"role": "user", "content": "hi"}]}
 
 @pytest.fixture
 def client(monkeypatch):
-    served = {"provider": "groq"}
+    served = {"provider": "nvidia_nim"}
 
     async def fake_route(messages, params, cls, ctx):
         resp = litellm.ModelResponse(
@@ -34,7 +34,7 @@ def client(monkeypatch):
 
 
 async def test_chat_and_job_for_same_run_add_up(client):
-    # 2 interactive calls: one on smart's first choice (groq), one failed over to openai.
+    # 2 interactive calls: one on smart's first choice (nvidia_nim), one failed over to openai.
     assert client.post("/v1/chat/completions", json=CHAT, headers=HEADERS).status_code == 200
     client.served["provider"] = "openai"
     assert client.post("/v1/chat/completions", json=CHAT, headers=HEADERS).status_code == 200

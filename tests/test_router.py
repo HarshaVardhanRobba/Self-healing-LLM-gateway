@@ -125,7 +125,7 @@ async def test_open_breaker_on_primary_served_by_secondary_and_counted(setup, ca
 
 
 async def test_dead_provider_not_tried_twice(setup):
-    a, b = "groq", "openai"
+    a, b = "nvidia_nim", "openai"
     cls = RequestClass(
         name="smart",
         deployments=(
@@ -143,7 +143,7 @@ async def test_dead_provider_not_tried_twice(setup):
 
 async def test_second_model_from_healthy_provider_is_still_used(setup):
     """Skipping duplicates only applies after a failure, not to a breaker-open provider check."""
-    a = "groq"
+    a = "nvidia_nim"
     cls = RequestClass(
         name="smart",
         deployments=(Deployment(a, f"{a}/model-1"), Deployment(a, f"{a}/model-2")),
@@ -155,7 +155,7 @@ async def test_second_model_from_healthy_provider_is_still_used(setup):
 
 
 async def test_breaker_checked_and_logged_once_per_provider(setup, caplog):
-    a, b = "groq", "openai"
+    a, b = "nvidia_nim", "openai"
     cls = RequestClass(
         name="smart",
         deployments=(Deployment(a, f"{a}/m1"), Deployment(a, f"{a}/m2"), Deployment(b, f"{b}/m1")),

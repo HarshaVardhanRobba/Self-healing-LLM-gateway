@@ -78,7 +78,7 @@ _unpriced_models: set[str] = set()
 
 
 def _cost(resp: Any, model: str) -> float:
-    """USD cost of one call, priced by the model string we SENT (e.g. "groq/openai/gpt-oss-20b").
+    """USD cost of one call, priced by the model string we SENT (e.g. "nvidia_nim/nvidia/nemotron-3.5-bolt-e4b").
 
     completion_cost() is tried first because it also handles cached and other
     special token types. It prices by the provider recorded in the response,

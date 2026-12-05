@@ -39,7 +39,7 @@ def s(monkeypatch):
             model="m", choices=[{"index": 0, "finish_reason": "stop",
                                  "message": {"role": "assistant", "content": f"answer {state['calls']}"}}],
         )
-        return CallResult(resp=resp, provider="groq", model="groq/m", cost_usd=0.001,
+        return CallResult(resp=resp, provider="nvidia_nim", model="nvidia_nim/m", cost_usd=0.001,
                           latency_ms=5, input_tokens=1, output_tokens=1)
 
     monkeypatch.setattr(main, "API_KEYS", {KEY: "tenant-a", OTHER_KEY: "tenant-b"})
@@ -64,7 +64,7 @@ def test_same_key_twice_replays_and_routes_once(client, s):
     assert second.json() == first.json()
     assert second.headers["X-Idempotent-Replay"] == "true"
     assert "X-Idempotent-Replay" not in first.headers
-    assert second.headers["X-Gateway-Provider"] == "groq"
+    assert second.headers["X-Gateway-Provider"] == "nvidia_nim"
     assert s["calls"] == 1
     assert s["client_results"] == [200, 200]  # the replay is counted too
 
@@ -103,8 +103,8 @@ async def test_different_body_while_pending_is_also_422(client, s):
 
 @pytest.mark.parametrize("error,status", [
     (AllProvidersDegraded("fast"), 503),
-    (ProviderError("groq", "server_error"), 502),
-    (ProviderError("groq", "bad_request"), 400),
+    (ProviderError("nvidia_nim", "server_error"), 502),
+    (ProviderError("nvidia_nim", "bad_request"), 400),
 ])
 async def test_failure_releases_key_and_retry_succeeds(client, s, error, status):
     s["raise"] = error
