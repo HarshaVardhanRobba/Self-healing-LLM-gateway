@@ -1,276 +1,272 @@
-# Self-Healing LLM Gateway
+<div align="center">
 
-An OpenAI-compatible gateway that sends every LLM call across three providers (NVIDIA NIM, OpenAI and Gemini). It trips a circuit breaker when a provider degrades, reroutes traffic automatically, checks for recovery with half-open probes, and records the cost of every call by tenant and feature.
+<h1>Self-Healing LLM Gateway</h1>
 
-It serves my [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRobba/Multi-agent-research-assistance) and [Graph RAG](https://github.com/HarshaVardhanRobba/Graph-Rag) projects.
+<p><strong>When a model provider goes down, callers keep getting answers: 100% availability instead of 0% during a forced 3-minute outage.</strong></p>
 
-**Measured, not claimed:** [benchmark under a provider outage](#results) · [end-to-end runs with both projects](#end-to-end-with-the-real-projects) · [live tests on real Redis and providers](#verified-against-the-real-stack)
-<!-- Demo video (90 s): add the link here once recorded. -->
+<p>An OpenAI-compatible gateway that routes every call across three providers, cuts off the broken one, and tests it before letting it back in.</p>
 
-**Results at a glance** (NVIDIA NIM, the first-choice provider, taken down for 3 of 10 minutes; details below):
+<p>
+  <a href="#overview">Overview</a> ·
+  <a href="#the-problem">Problem</a> ·
+  <a href="#how-it-solves-it">Solution</a> ·
+  <a href="#before-and-after">Before and after</a> ·
+  <a href="#setup-info">Setup</a> ·
+  <a href="#learn-more">Docs</a>
+</p>
+
+<p>
+  <a href="docs/RESULTS.md"><strong>Results</strong></a> ·
+  <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a> ·
+  <a href="docs/SETUP.md"><strong>Setup</strong></a> ·
+  <a href="docs/API.md"><strong>API</strong></a> ·
+  <a href="docs/TESTING.md"><strong>Testing</strong></a> ·
+  <a href="docs/ECOSYSTEM.md"><strong>Connected projects</strong></a>
+</p>
+
+<p>
+  <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB"/>
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-API-009688"/>
+  <img alt="LiteLLM" src="https://img.shields.io/badge/LiteLLM-providers-1C3C3C"/>
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-state-DC382D"/>
+  <img alt="Prometheus and Grafana" src="https://img.shields.io/badge/Prometheus%20%2F%20Grafana-metrics-F46800"/>
+  <img alt="Tests" src="https://img.shields.io/badge/tests-192%20passed-34D058"/>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"/></a>
+</p>
+
+</div>
+
+> **In one line:** your app asks for `fast`, `smart` or `bulk`, the gateway picks the first healthy provider for that
+> class, fails over if the call breaks, and records what the call cost and who made it.
+
+> **Demo video coming soon:** a provider is broken live, the breaker trips, traffic reroutes, and the breaker closes
+> again on recovery.
+
+<!-- [![90-second demo](docs/screenshots/demo-thumbnail.png)](https://www.youtube.com/watch?v=VIDEO_ID) -->
+
+---
+
+## Overview
+
+**Self-Healing LLM Gateway** sits between your applications and three model providers (NVIDIA NIM, OpenAI and Gemini,
+through LiteLLM). Applications use an ordinary OpenAI client and change only the base URL and the key. They name a
+request class instead of a model, so providers and models can change without touching a single caller.
+
+It is built around the things a plain SDK call does not give you:
+
+| What | Why it matters |
+|---|---|
+| **Circuit breakers** | a provider that is failing or slow is taken out of rotation, then probed before it comes back |
+| **Failover by request class** | `fast`, `smart` and `bulk` each have their own provider order, timeout and hedging rule |
+| **Cost attribution** | every call is recorded by tenant, feature and run, so spend has an owner |
+| **A queue for work that can wait** | deferrable jobs are retried with backoff until providers recover, without duplicates |
+
+### Highlights
+
+<table>
+  <tr>
+    <td width="50%"><strong>Stays up</strong><br />With the first-choice provider forced to 100% errors for 3 minutes, availability during the outage was <strong>100%</strong>, against 0% with a single provider.</td>
+    <td width="50%"><strong>Handles slowness too</strong><br />With 12 s of added latency, p95 over the run was <strong>2.4 s</strong>, against 10.0 s with a single provider.</td>
+  </tr>
+  <tr>
+    <td><strong>Heals itself</strong><br />The breaker opened <strong>30.0 s</strong> after the first error and closed <strong>47.7 s</strong> after the outage was cleared, at 0.4 requests per second.</td>
+    <td><strong>Hedged requests</strong><br />A <code>fast</code> call that has not answered in 1.5 s is raced against a backup. In the latency run <strong>30.4%</strong> of requests were hedged.</td>
+  </tr>
+  <tr>
+    <td><strong>Knows who spent what</strong><br /><code>GET /v1/usage/{run_id}</code> returns one run's cost and calls. A research run broken mid-way showed 29 calls and $0.028 (measured when Groq was first choice).</td>
+    <td><strong>No duplicate work</strong><br />Idempotency keys on jobs and chat. A repeated Graph RAG ingest left <strong>0</strong> duplicate nodes (measured when Groq was first choice).</td>
+  </tr>
+  <tr>
+    <td><strong>Observable</strong><br />Prometheus metrics and a provisioned Grafana dashboard: availability, breaker state, failovers, latency, cost and queue depth.</td>
+    <td><strong>Tested</strong><br /><strong>192</strong> offline tests, a runtime fault-injection API, and five 10-minute outage benchmarks.</td>
+  </tr>
+</table>
+
+---
+
+## The problem
+
+An application that calls one model provider directly depends on that provider completely:
+
+| Problem | What actually happens |
+|---|---|
+| **A provider outage takes every caller down** | With a single provider, none of the requests during a 3-minute forced outage succeeded. |
+| **No cost attribution** | The bill shows one total. Nothing says which application, feature or run spent it. |
+| **Retries duplicate side effects** | A client that retries after a timeout can run, and pay for, the same work twice. |
+| **A breaker that never heals** | Cutting a provider off is easy. Without a safe way back it stays off, or floods a service that is still broken. |
+| **Failover nobody has tested** | The fallback path runs for the first time during a real outage. |
+
+> **Image coming soon:** one provider fails and every caller fails with it.
+
+<!-- ![The problem](docs/screenshots/problem.png) -->
+
+---
+
+## How it solves it
+
+```mermaid
+flowchart LR
+    C[Client apps] -->|fast / smart / bulk| G[Gateway API]
+    G --> R[Router]
+    R --> B{Circuit breaker<br/>per provider}
+    B --> N[NVIDIA NIM]
+    B --> O[OpenAI]
+    B --> M[Gemini]
+    G -->|jobs| Q[(Redis)]
+    B <--> Q
+    W[Worker] <--> Q
+    W --> R
+    P[Prometheus] -->|scrapes| G
+    P -->|scrapes| W
+    P --> D[Grafana]
+```
+
+| Part | What it does |
+|---|---|
+| **Gateway API** | OpenAI-compatible chat, a jobs API, usage per run, health and admin endpoints. |
+| **Router** | Tries providers in the class's order, skips open breakers, hedges slow `fast` calls. |
+| **Circuit breaker** | One per provider, stored in Redis, so every process agrees. Closed, open, half-open. |
+| **Redis** | Health windows, breaker state, job queue, idempotency keys, usage totals. |
+| **Worker** | Runs queued jobs through the same router and retries with exponential backoff and jitter. |
+| **Prometheus and Grafana** | Collect the metrics and show them on one dashboard. |
+
+And one answer for each problem above:
+
+| Problem | How this project solves it |
+|---|---|
+| Outage takes callers down | **Failover.** Provider-side errors move to the next provider inside the same request; caller errors return at once. |
+| No cost attribution | **Every call is costed.** The tenant comes from the API key; `X-Feature` and `X-Run-Id` name the feature and run. |
+| Duplicate side effects | **Idempotency keys.** Required on jobs, optional on chat; a repeat returns the first result. |
+| A breaker that never heals | **Half-open probes.** After 30 s, 10% of traffic tests the provider; 3 successes close the breaker, 1 failure reopens it. |
+| Untested failover | **Fault injection.** `/admin/chaos` breaks or slows any provider on demand, and the benchmarks use it. |
+
+> **Image coming soon:** the request path with the breaker open on one provider.
+
+<!-- ![How it works](docs/screenshots/how-it-works.png) -->
+
+Both request paths, breaker states, design decisions and what did not work: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Before and after
+
+First-choice provider (NVIDIA NIM) broken for 3 minutes of a 10-minute run, 0.4 requests per second.
 
 | | Single provider | Self-healing gateway |
 |---|---|---|
-| Availability during a 100%-error outage | 0% | **100%** |
-| Availability during a 12 s latency outage | 0% | **100%** |
-| p95 latency over the whole run, error / latency outage | 0.3 s / 10.0 s | 1.0 s / 2.4 s |
-| Research Assistant run with the first-choice provider broken mid-run † | n/a | **completed**, 28 of 29 calls failed over |
-| Graph RAG ingest with every provider broken for 90 s † | n/a | **completed after recovery**, 0 duplicate nodes |
+| Availability during a 100%-error outage | 0.0% | **100.0%** |
+| Availability during a 12 s latency outage | 0.0% | **100.0%** |
+| Availability over the whole run, error / latency outage | 69.6% / 70.0% | **100.0% / 100.0%** |
+| p95 latency over the whole run, error outage | 0.3 s (failures return at once) | 1.0 s |
+| p95 latency over the whole run, latency outage | 10.0 s | **2.4 s** |
+| Research Assistant run, first provider broken mid-run † | not run | **completed**, 28 of 29 calls failed over |
+| Graph RAG ingest, every provider broken for 90 s † | not run | **completed after recovery**, 0 duplicate nodes |
 
-† Measured earlier, when Groq was the first-choice provider; the gateway is unchanged apart from the provider slot.
+† Measured earlier, when Groq was the first-choice provider.
 
+How each number was measured, and what was not measured: [RESULTS.md](docs/RESULTS.md).
 
-## Results
+---
 
-Measured with `scripts/chaos_demo.sh` and `scripts/bench_report.py` at 0.4 req/s. The provider accounts are on free tiers (NVIDIA's free endpoint
-is reported at about 40 requests per minute), so a much higher rate measures rate limits, not the outage;
-detection and recovery scale with traffic, as noted under each table.
+## Results and screenshots
 
-10-minute load test at 0.4 req/s (`fast` class), with NVIDIA NIM forced to 100% errors from minute 2 to minute 5.
+> **Charts and screenshots coming soon.** The numbers above come from measured runs; the images are not made yet.
 
-| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
-|---|---|---|---|---|---|---|
-| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 69.6% | 0.3 s | n/a | n/a | n/a |
-| **Self-healing gateway** | **100.0%** | **100.0%** | 1.0 s | 30.0 s | 47.7 s | none hedged, no extra spend |
+| Dashboard during an outage | Breaker recovery | Stack check |
+|:---:|:---:|:---:|
+| _breaker turns open, traffic reroutes_ | _half-open probes, then closed_ | _`check_stack.sh`: every service PASS_ |
 
-- **p95 trade-off:** p95 during the outage is 1.5 s with the gateway vs 0.1 s without it (overall 1.0 s vs 0.3 s). Until the breaker opens, a request first tries the broken provider and then the next one, so p95 rises. Without failover those requests are fast only because they fail at once.
-- **Detection** needs at least 10 calls to the provider in the 60 s window, so at 0.4 req/s it takes about 25 s of traffic; at 5 req/s that is about 2 s.
-- **Recovery** needs the 30 s cooldown to end and then 3 successful probes, and probes are only 10% of traffic: at 0.4 req/s that is one probe every 25 s, so about 75 s of probing after the cooldown (and more when a cooldown is still running at the moment the outage clears). At 5 req/s the same takes about 36 s.
-- **Hedge overhead:** no request was hedged (every call finished before the 1.5 s hedge delay), so hedging added no cost.
+<!-- | ![Dashboard during an outage](docs/screenshots/dashboard-outage.png) | ![Breaker recovery](docs/screenshots/dashboard-recovery.png) | ![Stack check](docs/screenshots/check-stack.png) | -->
 
-10-minute load test at 0.4 req/s (`fast` class), with NVIDIA NIM forced to 12 s added latency from minute 2 to minute 5.
+| Availability by mode | Latency by mode | Cost by feature |
+|:---:|:---:|:---:|
+| _single provider against the gateway_ | _p95 during each outage type_ | _spend per tenant and feature_ |
 
-| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
-|---|---|---|---|---|---|---|
-| Single provider (`FAILOVER_ENABLED=false`) | 0.0% | 70.0% | 10.0 s | n/a | n/a | n/a |
-| **Self-healing gateway** | **100.0%** | **100.0%** | 2.4 s | n/a | n/a | 30.4% hedged; spend not measurable (free provider) |
+<!-- | ![Availability by mode](docs/screenshots/chart-availability.png) | ![Latency by mode](docs/screenshots/chart-latency.png) | ![Cost by feature](docs/screenshots/cost-by-feature.png) | -->
 
-- **p95 trade-off:** p95 during the outage is 2.6 s with the gateway vs 10.0 s without it (overall 2.4 s vs 10.0 s). Without failover every request waits for the class timeout and then fails. With the gateway the hedge answers from another provider after 1.5 s, so p95 is the hedge delay plus one call.
-- **Detection:** the breaker did not open. On the `fast` class the hedge answers after 1.5 s and the slow call is cancelled, and cancelled calls are not counted against the provider, so its latency never reaches the breaker. Availability holds because every request is hedged.
-- **Hedge overhead:** 73 of 240 requests (30.4%) fired a hedge. A hedge calls a second provider and cancels the slower call, so a hedged request is billed twice when both providers charge. Here the cancelled call went to NVIDIA NIM, a free provider that LiteLLM has no price for (recorded as $0), so the extra spend cannot be measured. On a paid provider it would be up to 30.4% of `fast` spend. The visible cost is latency: each hedged request waits the 1.5 s hedge delay.
+---
 
-10-minute load test at 0.4 req/s (`fast` class), with OpenAI and Gemini forced to 100% errors from minute 2 to minute 5.
+## Part of a connected system
 
-| Mode | Availability during outage | Overall availability | p95 latency | Time to detect | Time to recover | Hedge overhead |
-|---|---|---|---|---|---|---|
-| **Self-healing gateway** | **100.0%** | **100.0%** | 0.4 s | n/a | n/a | none hedged, no extra spend |
+This is one of four projects. Each has its own repo and is useful on its own.
 
-- **Detection:** the broken providers were only backups and received almost no traffic, so their breakers had nothing to judge. Callers were unaffected.
-- **Hedge overhead:** no request was hedged (every call finished before the 1.5 s hedge delay), so hedging added no cost.
-
-Reproduce: `bash scripts/chaos_demo.sh [--variant latency] [--failover false] [--rps 0.4]`, then `python scripts/bench_report.py bench/*/ --update-readme --rps <rate>`.
-
-### End-to-end with the real projects
-
-Both runs were measured earlier, when Groq was the first-choice provider (the gateway has not changed apart from
-the provider slot, now NVIDIA NIM).
-
-**Research Assistant, Groq broken mid-run** (`scripts/e2e_research.py`): the run still completed, in 48 s.
-The planner was served by Groq. After the break, Groq's breaker opened within 9 s, and the researcher
-(24 calls), supervisor (3) and writer (1) were all served by OpenAI: 29 gateway calls, 28 failovers,
-$0.028 for the run. The dashboard's cost-by-feature panel shows planner, researcher, supervisor and
-writer separately.
-
-**Graph RAG, every provider broken during an ingestion** (`scripts/e2e_ingest.py`): all three providers
-failed for 90 s from the start of the ingest. The 5 extraction jobs piled up in the queue (depth 5) and
-drained once providers recovered; the ingest finished with all 5 chunks extracted. Running the same
-ingest again extracted nothing and left every node count unchanged (Author 131, Chunk 52, Method 46,
-Paper 32, ...), with 0 nodes sharing an id and one job per Idempotency-Key (9 jobs, 9 keys).
-
-<!--
-## Screenshots
-
-Add the PNGs under docs/screenshots/, then remove this comment wrapper.
-
-![Grafana during an NVIDIA NIM outage: circuit state turns red, traffic reroutes, availability stays at 100%](docs/screenshots/dashboard-outage.png)
-![Breaker recovery: half-open probes, then closed](docs/screenshots/dashboard-recovery.png)
-![scripts/check_stack.sh: every service PASS](docs/screenshots/check-stack.png)
-![Research Assistant run finishing through a provider outage (scripts/e2e_research.py)](docs/screenshots/e2e-research.png)
--->
-
-## Architecture
-
-```
-Project 2: Research Assistant ─┐            ┌── NVIDIA NIM
-Project 1: Graph RAG ──────────┼─► Gateway ─┼── OpenAI       (via LiteLLM)
-Load generator ────────────────┘   FastAPI  └── Gemini
-                                     │
-                        Redis: health windows, circuit breakers,
-                               job queue, idempotency keys, usage
-                                     │
-                     Worker (deferrable jobs, backoff + jitter)
-                                     │
-                     Prometheus  ──►  Grafana dashboard
-```
-
-**Interactive path:** `POST /v1/chat/completions` picks the next provider whose breaker is closed, using the request class's preference list. It fails over on provider errors and fails fast with a 503 if every provider is down.
-
-**Deferrable path:** `POST /v1/jobs` (needs an `Idempotency-Key`) queues the job in Redis. A worker runs it through the same router and retries with exponential backoff and jitter until providers recover.
-
-## How the other projects use it
-
-| Client | Traffic | Request class | Feature header |
-|---|---|---|---|
-| Research Assistant: planner, writer | interactive | `smart` | `planner`, `writer` |
-| Research Assistant: researcher, supervisor | interactive | `fast` | `researcher`, `supervisor` |
-| Graph RAG: entity extraction | deferrable (`/v1/jobs`) | `bulk` | `kg-extraction` |
-| Graph RAG: entity-resolution judge | interactive | configurable (`RESOLVE_JUDGE_CLASS`) | `entity-resolution` |
-| Graph RAG: query router, chit-chat | interactive | `fast` | `query-router`, `chitchat` |
-| Graph RAG: graph query planner | interactive | `fast` | `graph-plan` |
-| Graph RAG: answer generation | interactive | `smart` | `answer` |
-
-Each client points its base URL at the gateway (`http://gateway:8000/v1` over the shared `llm-net`
-Docker network) and sends its own tenant key. Clients name a request class instead of a model, and send
-`X-Feature` and `X-Run-Id` so spend is attributed per agent and per run. Graph RAG's extraction became
-gateway jobs with one `Idempotency-Key` per chunk, and the Research Assistant reads its run's spend back
-from `GET /v1/usage/{run_id}` to enforce its dollar budget.
-
-## Design decisions
-
-- **Request classes instead of model names.** Clients send `model: "fast" | "smart" | "bulk"`. Each class has its own provider preference list, timeout and hedging policy, so a cheap classification call and a long generation don't fail over the same way.
-- **The tenant comes from the API key, not a header.** `X-Feature` and `X-Request-Id` are required, so all spend can be attributed.
-- **Error taxonomy.** Only `rate_limit`, `timeout`, `server_error`, `connection` and `auth` count against a provider's health. `bad_request` and `context_window` are the caller's fault, return 400, and never trigger failover.
-- **Circuit breaker per provider, stored in Redis.** It opens when the error rate is 50% or more, or p95 is over 8s (with at least 10 calls in a 60s window). After 30s it goes half-open, and 10% of traffic is sent as probes. 3 successes close it, and 1 failure reopens it.
-- **Hedged requests** (`fast` class only): a second provider is called after 1.5s, the first success wins, and the slower call is cancelled.
-- **Idempotency keys** are required on jobs and honoured on chat calls, so a retry never duplicates work.
-- **Built on [LiteLLM](https://github.com/BerriAI/litellm).** The LiteLLM SDK handles provider normalization and cost calculation. This project adds what LiteLLM's Router doesn't do: half-open probing (LiteLLM uses a timed cooldown), preference lists per request class, hedging, and a queue for deferrable work.
-
-## What didn't work
-
-Found while evaluating against real providers and the two client projects:
-
-- **Groq reports a different model name than the one we send**, so LiteLLM's price lookup failed and Groq
-  calls were recorded at $0. Fixed: the gateway prices by the model it sent.
-- **Free tiers shaped the benchmark.** Groq allows 30 requests a minute and 1,000 a day, enough for one benchmark
-  set a day. A Cohere trial key allows 20 calls a minute and 1,000 a month, and a 0.4 req/s run was rate-limited
-  within a minute. A Mistral account with no API plan answered every call with `402`. NVIDIA NIM's free endpoint
-  worked. 5 req/s is 300 requests a minute, above every free tier, so the benchmark runs at 0.4 req/s.
-- **Not every free model suits the `fast` class.** On NVIDIA's endpoint `mistral-large-4` returned empty answers with
-  `max_tokens=20` (reasoning used the budget), `glm-5.3-flash` timed out on every call, and several catalog models
-  returned 404 for this account. The benchmark uses small non-reasoning Nemotron models, which answer in about 0.2 s.
-- **Free models have no price in LiteLLM**, so their calls record $0. Spend and hedge-cost figures cannot be
-  measured for them.
-- **Provider-specific parameters.** Failing over to OpenAI's reasoning model with `temperature=0` was a
-  `400` and a failed job. Fixed: the gateway sends `drop_params=True`, so LiteLLM drops what a model rejects.
-- **Tool calling differs by provider.** Groq's `gpt-oss` models sometimes ignore a required tool call and return
-  `400 Tool choice is required, but model did not call a tool`. That is treated as the caller's error (no
-  failover), so Graph RAG retries the chunk with its fallback model. Reasoning models also return an empty
-  answer when `max_tokens` is tiny, because the budget is spent on reasoning first.
-- **Slow recovery at low traffic.** Half-open probes are 10% of traffic, so with only a few requests a breaker
-  can take minutes to close after the provider is back (5 min in the Graph RAG demo). A job retried while every
-  breaker is open never reaches a provider, yet uses up an attempt: 3 jobs went `dead` that way and Graph RAG
-  had to resubmit them.
-- **All breakers open means an immediate 503**, even right after providers recover.
-- **Latency outages on the `fast` class never trip the breaker.** The hedge answers after 1.5 s and the slow
-  call is cancelled; cancelled calls are not counted, so 30% of requests paid for a hedge for the whole outage.
-
-## Production safety
-
-What protects callers and data today. Each item is in the code and covered by tests or the live runs above.
-
-**Failure isolation**
-- A circuit breaker per provider, shared through Redis by every gateway and worker process: it opens on a 50%
-  error rate or p95 over 8 s (at least 10 calls in 60 s) and probes before closing again.
-- Every call has a timeout per request class (`fast` 10 s, `smart` 90 s, `bulk` 120 s), and a provider that
-  already failed is never retried within the same request.
-- Only provider-side failures fail over. Caller errors (`bad_request`, `context_window`) return 400 at once, so
-  a bad request is not sent to three providers.
-- When every provider is down the gateway answers immediately with `503` and `Retry-After: 10` instead of
-  holding connections open.
-
-**Degrading safely when Redis fails**
-- Health recording, breaker checks, usage totals and chat idempotency all fail open: a Redis error is logged and
-  the request is still served, with breakers treated as closed. The job queue needs Redis.
-
-**No duplicate work or double charges**
-- Jobs require an `Idempotency-Key` (kept 7 days); a resubmit returns the existing job.
-- Chat accepts one: a repeat is replayed, a repeat while the first is still running gets `409`, and the same key
-  with a different body gets `422`. Pending keys expire after the class timeout x 3, so a crash can't lock a key.
-- Workers claim a job with an atomic `ZREM`, so two workers never run the same job. On shutdown they finish
-  running jobs for up to 30 s and re-queue the rest without counting an attempt.
-
-**Cost control**
-- Every call is costed and attributed to tenant, feature and run. Clients enforce budgets from
-  `GET /v1/usage/{run_id}` (the Research Assistant stops a run at its dollar cap).
-- A model with no known price is logged (`no price for model ...`) instead of failing the call.
-
-**Access and tenancy**
-- The tenant comes only from the API key, never from a header; jobs and usage are scoped to the caller's tenant
-  (another tenant's job is a 404).
-- `/admin/*` (breakers, chaos) needs `X-Admin-Key`, compared in constant time, and is disabled entirely when
-  `ADMIN_KEY` is empty. Chaos settings are validated and can expire on their own.
-
-**Operations**
-- Containers run as a non-root user, with healthchecks and `restart: unless-stopped`; Redis persists with AOF.
-- Prometheus metrics and the Grafana dashboard show availability, breaker state, failovers, latency, cost and
-  queue depth; breaker transitions, hedges and chaos changes are logged.
-
-**Not production-ready yet:** worker job leases, unknown-price alerts, per-tenant rate limits, TLS and a
-hardened default configuration (see the table below). As shipped, the stack is meant for one trusted machine.
-
-## Open issues
-
-| Priority | Issue | Plan |
+| Project | What it does | How it uses the gateway |
 |---|---|---|
-| P0 | **A worker crash can lose a job.** A job claimed (removed from the queue) but not yet saved stays `running` forever. Clean shutdowns are safe: running jobs are re-queued. | Processing set with a lease per job, plus a reaper that re-queues expired leases. |
-| P0 | **Unknown model prices record $0.** If LiteLLM has no price for a model (logged once as `no price for model ...`), usage totals and run budgets undercount. | Price overrides in config, a metric for unpriced calls, and an alert. |
-| P0 | **Demo video, and the benchmark at 5 req/s** on paid-tier accounts. | Record during a gateway outage run; `make bench-all RPS=5`. |
-| P1 | **Concurrency and Redis failures are tested on fakeredis only.** Real Redis is exercised by the live runs below, but not by automated tests. | Integration tests against a real Redis container: concurrent claims, Redis restarts, network errors. |
-| P1 | **No per-tenant rate limits.** One tenant can use up the shared provider quota. | A token bucket per tenant in Redis, returning `429` with `Retry-After`. |
-| P1 | **Admin, chaos and Grafana are protected for local use only.** One shared `X-Admin-Key` over plain HTTP; Grafana defaults to admin/admin; ports bind to all interfaces. | Bind to `127.0.0.1` by default, require a non-default Grafana password, put admin endpoints behind TLS. |
-| P1 | **Hedging cost is an upper bound.** A cancelled hedge's real cost is not reported back. | Measure provider-side billing for cancelled calls; count a cancelled slow call against the provider. |
-| P2 | Breaker recovery at low traffic, all-open 503s (see above). | A guaranteed probe per cooldown; don't count "all breakers open" as a job attempt; a last-resort provider. |
-| P2 | No streaming. | Stream through the router; fail over only before the first token. |
+| [Graph RAG](https://github.com/HarshaVardhanRobba/Graph-Rag) | Answers questions about arXiv papers with a knowledge graph plus vector search | chat calls go through it: extraction as `bulk` jobs, routing and planning as `fast`, answers as `smart` |
+| [Multi-Agent Research Assistant](https://github.com/HarshaVardhanRobba/Multi-agent-research-assistance) | Researches a question on the live web and returns a cited report | every model call: planner and writer `smart`, researcher and supervisor `fast`; run cost read from `/v1/usage` |
+| [LLM-as-judge](https://github.com/HarshaVardhanRobba/LLM-as-judge) | Scores Graph RAG answers against a rubric (in progress) | not connected: it calls its judge model directly through LiteLLM |
 
-## Quick start
+Feature headers per call and how the projects fit together: [ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
-**You need:** Git, Docker with Compose v2 (Docker Desktop on Windows and macOS), and API keys for NVIDIA NIM,
-OpenAI and Gemini. Python 3.13 is only needed to run the tests and the benchmark scripts on the host.
+---
 
-Repository: https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway
+## Setup info
 
-### Linux and macOS
+### Prerequisites
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| **Docker** with Compose v2 | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | [Docker Engine](https://docs.docker.com/engine/install/) + Compose plugin | [Docker Desktop](https://www.docker.com/products/docker-desktop/) |
+| **Git** | [Git for Windows](https://git-scm.com/download/win) (includes Git Bash) | your package manager | `brew install git` |
+| **Python 3.13** (tests and scripts only) | [python.org](https://www.python.org/downloads/) | your package manager | `brew install python@3.13` |
+| **make** (optional) | `winget install ezwinports.make` | usually installed | Xcode command line tools |
+
+You also need API keys for [NVIDIA NIM](https://build.nvidia.com), OpenAI and Gemini.
+
+### 1. Clone
 
 ```bash
 git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git
 cd Self-healing-LLM-gateway
-cp .env.example .env          # then fill in provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
-make up                       # creates the llm-net network once, builds and starts all five services
-make check                    # PASS/FAIL for every service
 ```
 
-Send a request (use a key from `GATEWAY_KEYS`):
+### 2. Set the environment
+
+```bash
+cp .env.example .env                 # Linux and macOS
+```
+
+```powershell
+Copy-Item .env.example .env          # Windows (PowerShell)
+```
+
+Then fill in these values in `.env`:
+
+| Variable | Value |
+|---|---|
+| `NVIDIA_NIM_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | your provider keys |
+| `GATEWAY_KEYS` | one key per tenant that you make up: `research-assistant:<key>,graph-rag:<key>,loadtest:<key>` |
+| `ADMIN_KEY` | any long random string; needed for `/admin` and the chaos scripts |
+
+Model names already have values in `.env.example`.
+
+### 3. Start it
+
+Same on every OS:
+
+```bash
+docker network create llm-net        # first time only; client projects reach the gateway through it
+docker compose up -d --build         # Redis, gateway on :8000, worker, Prometheus on :9090, Grafana on :3000
+bash scripts/check_stack.sh          # PASS/FAIL for every service (on Windows, bash comes with Git)
+```
+
+With `make` installed, `make up` and `make check` do the same.
+
+### 4. Send a first request
+
+Use one of the keys from `GATEWAY_KEYS`.
+
+Linux and macOS:
 
 ```bash
 curl http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer <tenant-key>" \
-  -H "X-Feature: smoke-test" -H "X-Request-Id: $(uuidgen)" \
+  -H "X-Feature: smoke-test" -H "X-Request-Id: first-request-1" \
   -H "Content-Type: application/json" \
   -d '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 200}'
 ```
 
-Python environment for tests and scripts:
-
-```bash
-python3.13 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-make test
-```
-
-`make help` lists the other targets (`logs`, `ps`, `smoke`, `bench`, `reset`, ...).
-
-### Windows (PowerShell)
-
-```powershell
-git clone https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway.git
-cd Self-healing-LLM-gateway
-Copy-Item .env.example .env   # then edit .env: provider keys, model names, GATEWAY_KEYS and ADMIN_KEY
-docker network create llm-net # once per machine
-docker compose up -d --build  # builds and starts all five services
-bash scripts/check_stack.sh   # PASS/FAIL for every service (bash comes with Git for Windows)
-```
-
-Send a request (use a key from `GATEWAY_KEYS`):
+Windows (PowerShell's `curl` is a different command, so use `Invoke-RestMethod`):
 
 ```powershell
 $headers = @{
@@ -278,191 +274,144 @@ $headers = @{
   "X-Feature"     = "smoke-test"
   "X-Request-Id"  = [guid]::NewGuid().ToString()
 }
-$body = '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 200}'
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/chat/completions `
-  -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/chat/completions -Headers $headers `
+  -ContentType "application/json" `
+  -Body '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 200}'
 ```
 
-Python environment for tests and scripts:
+Keep `max_tokens` at a few hundred: some models spend a tiny budget on reasoning and answer with nothing.
+
+Then open the dashboard at **http://localhost:3000/d/llm-gateway** (admin/admin unless you changed it).
+
+<details>
+<summary>More API examples: queue a job, read usage, break a provider</summary>
+
+Linux, macOS and Git Bash:
+
+```bash
+export KEY="<tenant-key>" ADMIN="<the ADMIN_KEY from .env>"
+
+# Queue a deferrable job (Idempotency-Key is required)
+curl -X POST http://localhost:8000/v1/jobs \
+  -H "Authorization: Bearer $KEY" -H "X-Feature: demo" -H "X-Request-Id: r1" -H "X-Run-Id: run-1" \
+  -H "Idempotency-Key: demo-1" -H "Content-Type: application/json" \
+  -d '{"model": "bulk", "messages": [{"role": "user", "content": "Say ok"}]}'
+
+# Read the job (use the job_id returned above). Once its status is "done", the run's usage exists.
+curl http://localhost:8000/v1/jobs/<job_id> -H "Authorization: Bearer $KEY" -H "X-Feature: demo" -H "X-Request-Id: r2"
+curl http://localhost:8000/v1/usage/run-1   -H "Authorization: Bearer $KEY" -H "X-Feature: demo" -H "X-Request-Id: r3"
+
+# Breaker states, then 100% errors on one provider for 3 minutes
+curl http://localhost:8000/admin/breakers -H "X-Admin-Key: $ADMIN"
+bash scripts/chaos.sh break nvidia_nim 180
+```
+
+Windows (PowerShell):
 
 ```powershell
-py -3.13 -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m pytest
+$h = @{ Authorization = "Bearer <tenant-key>"; "X-Feature" = "demo"; "X-Request-Id" = "r1"
+        "X-Run-Id" = "run-1"; "Idempotency-Key" = "demo-1" }
+$job = Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/jobs -Headers $h -ContentType "application/json" `
+  -Body '{"model": "bulk", "messages": [{"role": "user", "content": "Say ok"}]}'
+Start-Sleep -Seconds 5               # usage appears once the job's status is "done"
+Invoke-RestMethod -Uri "http://localhost:8000/v1/jobs/$($job.job_id)" -Headers $h
+Invoke-RestMethod -Uri http://localhost:8000/v1/usage/run-1 -Headers $h
+Invoke-RestMethod -Uri http://localhost:8000/admin/breakers -Headers @{ "X-Admin-Key" = "<ADMIN_KEY>" }
 ```
 
-The `.sh` scripts and the Makefile need a POSIX shell: run them from **Git Bash**. For `make`, install it
-once with `winget install ezwinports.make` (or `choco install make`); without it, use the `docker compose`
-and `bash scripts/...` commands shown here.
+Every endpoint is listed in [API.md](docs/API.md).
 
-### Then
+</details>
 
-| Service | URL |
-|---|---|
-| Gateway API docs | http://localhost:8000/docs |
-| Grafana dashboard | http://localhost:3000/d/llm-gateway (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, admin/admin by default) |
-| Prometheus | http://localhost:9090 |
+### 5. Run the tests (optional)
 
-`fast` uses reasoning models on some providers, so keep `max_tokens` at a few hundred: with a tiny budget the
-answer can come back empty.
-
-**Client projects.** Only the `gateway` service joins the external `llm-net` network (Redis, worker, Prometheus
-and Grafana stay private). A client's API container joins `llm-net` too and calls `http://gateway:8000/v1`; on
-the host it uses `http://localhost:8000/v1`. Each client sends its own tenant key from `GATEWAY_KEYS` as
-`Authorization: Bearer <key>`.
-
-**Reproduce the benchmark** (about 11 minutes per run; Linux/macOS terminal, or Git Bash on Windows):
+The tests run offline and need no keys or running services.
 
 ```bash
-make bench-all RPS=0.4        # errors and latency outages, baseline and gateway; then fills the README table
-# one run:   bash scripts/chaos_demo.sh --variant errors --failover true --rps 0.4
-# load only: make loadtest     (5 req/s for 10 minutes; prints availability and p95)
-```
-
-## Deployment
-
-The stack runs on one machine with Docker Compose. There is no cloud deployment.
-
-| Service | Image | Host port | State |
-|---|---|---|---|
-| `gateway` | built from `Dockerfile` (non-root) | 8000 | stateless; also joins the external `llm-net` network |
-| `worker` | same image, `python -m gateway.worker` | none (metrics on 9101 inside the network) | stateless |
-| `redis` | `redis:7-alpine`, AOF persistence | 6380 | volume `redis-data`: breakers, health windows, jobs, idempotency keys, usage |
-| `prometheus` | `prom/prometheus` | 9090 | volume `prometheus-data` |
-| `grafana` | `grafana/grafana`, provisioned datasource and dashboard | 3000 | volume `grafana-data` |
-
-- **Start / update:** `make up`, or without make: `docker network create llm-net` (once) and
-  `docker compose up -d --build`. Every
-  service has `restart: unless-stopped`, and gateway/worker wait for a healthy Redis, Grafana for Prometheus.
-- **Check:** `make check` (or `bash scripts/check_stack.sh`) prints PASS/FAIL for the gateway, metrics, Redis, both Prometheus targets, Grafana and
-  the dashboard.
-- **Configuration** comes from `.env` (see [Configuration](#configuration)). `.env` is read when a container is
-  created, so after editing it run `docker compose up -d --force-recreate gateway worker` (a plain restart keeps
-  the old values).
-- **Client projects** run their own Compose stacks. Only the service that calls the LLM joins `llm-net`, and uses
-  `GATEWAY_URL=http://gateway:8000/v1`; on the host the URL is `http://localhost:8000/v1`.
-- **One uvicorn process.** Prometheus counters live in process memory; more than one worker process would need
-  `prometheus_client` multiprocess mode.
-- **Baseline mode** for benchmarks: `FAILOVER_ENABLED=false docker compose up -d gateway worker`.
-- **Stop:** `make down` (`docker compose down`) keeps the data. `make reset` (`docker compose down -v`) deletes
-  every volume; `make reset` asks for confirmation first.
-- **Local use only, as configured.** Ports bind to all interfaces and Grafana defaults to admin/admin. On a
-  shared network, set `GRAFANA_ADMIN_PASSWORD`, bind ports to `127.0.0.1` in `docker-compose.yml`, and keep
-  `ADMIN_KEY` secret (the `/admin` endpoints are disabled when it is empty).
-
-## Testing
-
-```bash
-make test                            # Linux/macOS (or: .venv/bin/python -m pytest)
+# Linux and macOS
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest -q
 ```
 
 ```powershell
-.venv\Scripts\python -m pytest       # Windows
+# Windows (PowerShell)
+python -m venv .venv                  # needs Python 3.13 (check: python --version)
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pytest -q
 ```
 
-192 tests, about 15 s; no API keys or running services needed.
+Every setting, the Docker services and deployment notes: [SETUP.md](docs/SETUP.md).
 
-The unit tests use fakeredis and fake providers, so they make no network calls. They cover:
+---
 
-| Area | Tests |
-|---|---|
-| Error classification and failover rules | `test_classify.py`, `test_router.py` |
-| Every circuit-breaker transition, half-open probing, restart survival | `test_breaker.py` |
-| Hedged requests: timing, cancellation, no leaked tasks | `test_hedging.py` |
-| Health windows (error rate, p50/p95/p99) and Prometheus metrics | `test_health.py`, `test_metrics.py` |
-| Provider calls, cost lookup, `drop_params` | `test_call_provider.py` |
-| Jobs API, idempotent chat (409 / 422 / replay), worker retries, backoff, usage | `test_jobs_api.py`, `test_idempotency.py`, `test_worker.py`, `test_backoff.py`, `test_usage.py` |
-| Fault injection and the admin API | `test_chaos.py` |
-| OpenAI-compatible request and error contract | `test_api_contract.py` |
+## Project structure
 
-### Verified against the real stack
-
-These runs used the real Redis, worker and providers (not fakes):
-
-| What | Result |
-|---|---|
-| Breaker cycle with a wrong key for the first provider † | Opened after 10 `auth` failures; half-open after 30 s; closed after 3 successful probes. All 45 client requests returned 200, served by OpenAI while Groq was out. |
-| Breaker state across a gateway restart | The breaker stayed open after the gateway container was recreated (state lives in Redis). |
-| Job retries with every provider failing | A real worker retried 8 times with full-jitter delays (1.7, 0.7, 12.7, 30.7, 35.4, 78.3, 105.8 s), then marked the job `dead`. |
-| Idempotency | Resubmitting a job returned the same `job_id` (200, `duplicate: true`); a repeated chat call was replayed with an identical body; reusing the key with a different body returned 422. |
-| Graph RAG ingest, every provider broken † | Queue depth rose to 5 and drained after recovery; a re-run changed nothing; 0 duplicate nodes. |
-| Research Assistant run, first provider broken mid-run † | Completed in 48 s; 28 of 29 calls failed over to OpenAI. |
-| Outage benchmarks | Five 10-minute runs on NVIDIA NIM, OpenAI and Gemini; see [Results](#results). |
-
-† Run earlier, when Groq was the first-choice provider.
-
-Commands to repeat them against the running stack (Linux/macOS terminal, or Git Bash on Windows; the
-Python scripts use the project's `.venv`):
-
-```bash
-make check                                  # every service PASS/FAIL
-make smoke                                  # one request per class, plus error cases
-bash scripts/chaos.sh break nvidia_nim 180  # 100% errors on NVIDIA NIM for 3 minutes; then: status | clear all
-make bench-all RPS=0.4                      # the benchmark behind the Results table
-python scripts/e2e_research.py --provider nvidia_nim   # Research Assistant run with NVIDIA NIM broken halfway
-python scripts/e2e_ingest.py --query '...'  # Graph RAG ingest with every provider broken
+```text
+.
+├── gateway/
+│   ├── main.py             # web API: chat, jobs, usage, health, metrics, admin
+│   ├── router.py           # provider order per class, failover, hedged requests
+│   ├── breaker.py          # circuit breaker per provider, state in Redis
+│   ├── health.py           # 60-second window of errors and latency per provider
+│   ├── providers.py        # one provider call through LiteLLM, error type and cost
+│   ├── outcomes.py         # which errors count against a provider
+│   ├── config.py           # request classes, models, thresholds, tenants
+│   ├── jobs.py             # job storage, queue and retry delay
+│   ├── worker.py           # background worker that runs queued jobs
+│   ├── idempotency.py      # replay and conflict rules for repeated chat calls
+│   ├── usage.py            # cost and call totals per run
+│   ├── chaos.py            # fault injection
+│   ├── metrics.py          # Prometheus metrics
+│   ├── hooks.py            # what happens after every call: log, metrics, health, breaker
+│   ├── schemas.py          # request body and caller context
+│   └── redis_client.py     # the shared Redis connection
+├── scripts/                # stack check, smoke test, chaos CLI, load generator, benchmarks
+├── tests/                  # offline tests on fakeredis and fake providers
+├── ops/                    # Prometheus config, Grafana datasource and dashboard
+├── docs/                   # results, architecture, setup, API, testing, connected projects
+├── docker-compose.yml      # the five services
+├── Dockerfile              # image for the gateway and the worker
+├── Makefile                # shortcuts for the commands above
+├── requirements.txt        # Python dependencies
+└── .env.example            # every setting, with empty secrets
 ```
 
-## Documentation
+---
 
-### API
+## Learn more
 
-Client endpoints need `Authorization: Bearer <tenant-key>`, `X-Feature` and `X-Request-Id` (`X-Run-Id` optional).
-Admin endpoints need `X-Admin-Key`. Errors use the OpenAI error shape. Interactive docs: http://localhost:8000/docs.
-
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/v1/chat/completions` | Chat completion (OpenAI format); optional `Idempotency-Key` |
-| POST | `/v1/jobs` | Queue deferrable work (`Idempotency-Key` required); 202, or 200 for a duplicate key |
-| GET | `/v1/jobs/{id}` | Job status and result (only the caller's own jobs) |
-| GET | `/v1/jobs?status=&limit=` | The caller's jobs, newest first |
-| GET | `/v1/usage/{run_id}` | Cost, calls, interactive/job calls and failovers for one run |
-| GET | `/healthz` | Liveness and Redis reachability |
-| GET | `/health/providers` | Per-provider health window (error rate, p50/p95/p99) |
-| GET | `/metrics` | Prometheus metrics |
-| GET | `/admin/breakers` | Breaker state per provider |
-| POST | `/admin/breakers/{provider}/reset` | Force a breaker closed |
-| GET / POST / DELETE | `/admin/chaos`, `/admin/chaos/{provider}` | Show, inject or clear faults |
-
-### Configuration
-
-Set in `.env` (copy `.env.example`):
-
-| Variable | Purpose |
+| Document | What is in it |
 |---|---|
-| `NVIDIA_NIM_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Provider keys (NVIDIA's free endpoint: build.nvidia.com) |
-| `<PROVIDER>_FAST_MODEL`, `<PROVIDER>_SMART_MODEL` | The real model behind each request class, per provider (`NVIDIA_NIM_FAST_MODEL=nvidia/nemotron-3.5-bolt-e4b`, `NVIDIA_NIM_SMART_MODEL=nvidia/nemotron-3-ultra-550b-a55b`) |
-| `GATEWAY_KEYS` | Tenants, as `tenant:key,tenant:key` (`research-assistant`, `graph-rag`, `loadtest`) |
-| `ADMIN_KEY` | Secret for `/admin/*`; admin endpoints are disabled when empty |
-| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | Grafana login (admin/admin by default) |
-| `REDIS_URL` | Redis for running the gateway on the host; Compose sets it inside containers |
-| `FAILOVER_ENABLED` | `false` = single-provider baseline (benchmarks only) |
-
-Request classes (provider order, timeout, hedging), breaker thresholds and worker/backoff settings are in
-[`gateway/config.py`](gateway/config.py).
-
-### Code map
-
-| Path | What it does |
-|---|---|
-| `gateway/main.py` | HTTP API: chat, jobs, usage, health, metrics, admin |
-| `gateway/router.py` | Provider order per class, breaker skipping, failover, hedged requests |
-| `gateway/breaker.py`, `gateway/health.py` | Circuit breaker and sliding health window, both in Redis |
-| `gateway/providers.py`, `gateway/outcomes.py` | One provider call through LiteLLM, outcome classification, cost |
-| `gateway/jobs.py`, `gateway/worker.py` | Job storage and the background worker (retries with full-jitter backoff) |
-| `gateway/idempotency.py`, `gateway/usage.py` | Idempotent chat, per-run usage totals |
-| `gateway/chaos.py`, `gateway/metrics.py` | Fault injection, Prometheus metrics |
-| `ops/` | Prometheus config, Grafana datasource and dashboard |
-| `scripts/` | Smoke test, stack check, chaos CLI, load generator, benchmark and end-to-end demos |
+| [Results](docs/RESULTS.md) | every benchmark table, how it was measured, the end-to-end runs, what is not measured |
+| [Architecture](docs/ARCHITECTURE.md) | both request paths, breaker states, hedging, design decisions, production safety, what did not work, open issues |
+| [Setup and deployment](docs/SETUP.md) | install per OS, Docker services, every configuration variable |
+| [API and code map](docs/API.md) | endpoints, headers, error shapes, what each file does |
+| [Testing](docs/TESTING.md) | the offline suite, live checks, chaos and benchmark scripts |
+| [Connected projects](docs/ECOSYSTEM.md) | the four projects and how they connect |
 
 ## Tech stack
 
-Python 3.13.5 · FastAPI · LiteLLM · Redis · Prometheus · Grafana · Docker Compose
+| Layer | Technology |
+|---|---|
+| API | FastAPI (Python 3.13) |
+| Provider calls and pricing | LiteLLM |
+| Providers | NVIDIA NIM, OpenAI, Gemini |
+| Shared state and queue | Redis |
+| Metrics and dashboard | Prometheus, Grafana |
+| Packaging | Docker Compose |
+| Tests | pytest, fakeredis |
 
-## References
+## Inspiration
 
-- [LiteLLM](https://github.com/BerriAI/litellm): its [router reliability docs](https://docs.litellm.ai/docs/proxy/reliability) and [Redis circuit breaker post](https://docs.litellm.ai/blog/redis-circuit-breaker)
-- Martin Fowler, [Circuit Breaker](https://www.martinfowler.com/bliki/CircuitBreaker.html)
-- Dean & Barroso, [The Tail at Scale](https://research.google/pubs/pub40801/) (hedged requests)
-- AWS Builders' Library, [Timeouts, retries and backoff with jitter](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter)
-- Stripe, [Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency)
+This started because I wanted to do research of my own and kept running into hurdles along the way. Rather than work
+around them, I decided to build what I needed. I searched the internet, read research papers and watched videos on
+YouTube until I found an approach that worked, and this project is the result.
+
+## Contributing and license
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Released under the [MIT License](LICENSE).
+
+<div align="center">
+<sub>Built with FastAPI, LiteLLM, Redis, Prometheus and Grafana.</sub>
+</div>
