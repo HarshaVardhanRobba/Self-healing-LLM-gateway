@@ -1,8 +1,8 @@
-"""Turn benchmark runs (from scripts/chaos_demo.sh) into numbers and the README table.
+"""Turn benchmark runs (from scripts/chaos_demo.sh) into numbers and the tables in docs/RESULTS.md.
 
 Usage:
     python scripts/bench_report.py bench/<run>                  # one run: print and write summary.json
-    python scripts/bench_report.py bench/*/ --update-readme     # all runs: fill README "## Results"
+    python scripts/bench_report.py bench/*/ --update-readme     # all runs: fill the tables in docs/RESULTS.md
 
 Per run, from requests.jsonl (client view), phases.json and gateway.log (`docker compose logs -t`):
     availability    share of requests answered 200, overall and during the outage window
@@ -26,6 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NAMES = {"nvidia_nim": "NVIDIA NIM", "openai": "OpenAI", "gemini": "Gemini"}
+BENCH_START, BENCH_END = "<!-- BENCH:START -->", "<!-- BENCH:END -->"
 LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z\s+(.*)$")
 
 
@@ -174,7 +175,7 @@ def latest(summaries: list[dict], variant: str, mode: str, provider: str) -> dic
 
 
 def readme_section(summaries: list[dict]) -> str:
-    lines = ["## Results", ""]
+    lines = ["## Outage benchmarks", ""]
     rates = sorted({s["rps"] for s in summaries if s.get("rps") is not None})
     if rates and max(rates) < 5:
         lines += [
@@ -291,18 +292,16 @@ def readme_section(summaries: list[dict]) -> str:
 
 
 def update_readme(summaries: list[dict]) -> None:
-    path = ROOT / "README.md"
+    """Replace the generated block between the BENCH markers in docs/RESULTS.md."""
+    path = ROOT / "docs" / "RESULTS.md"
     raw = path.read_text(encoding="utf-8")
     nl = "\r\n" if "\r\n" in raw else "\n"
     text = raw.replace("\r\n", "\n")
-    start = text.index("## Results")
-    # Replace only the benchmark tables: stop at the end-to-end section, the screenshot
-    # marker or the next top-level section, whichever comes first.
-    ends = [i for i in (text.find(m, start) for m in ("### End-to-end", "<!-- Screenshot", "\n## ")) if i > start]
-    end = min(ends)
-    text = text[:start] + readme_section(summaries) + "\n" + text[end:]
+    start = text.index(BENCH_START) + len(BENCH_START)
+    end = text.index(BENCH_END, start)
+    text = text[:start] + "\n" + readme_section(summaries) + text[end:]
     path.write_text(text.replace("\n", nl), encoding="utf-8", newline="")
-    print(f"\nREADME.md Results section updated from {len(summaries)} run(s).")
+    print(f"\ndocs/RESULTS.md benchmark tables updated from {len(summaries)} run(s).")
 
 
 def main() -> None:

@@ -19,8 +19,8 @@ help:
 	@echo "make chaos-clear   stop all injected faults"
 	@echo "make loadtest      5 req/s for 10 minutes, prints availability and p95"
 	@echo "make bench         one outage run (VARIANT=errors|latency FAILOVER=true|false)"
-	@echo "make bench-all     all four runs (~45 min), then fill the README table"
-	@echo "make bench-report  recompute numbers and the README table from bench/"
+	@echo "make bench-all     all four runs (~45 min), then fill docs/RESULTS.md"
+	@echo "make bench-report  recompute the tables in docs/RESULTS.md from bench/"
 	@echo "make reset         stop and DELETE all data volumes"
 
 up:
@@ -61,7 +61,7 @@ RPS ?= 5
 bench:
 	bash scripts/chaos_demo.sh --variant $(VARIANT) --failover $(FAILOVER) --provider $(PROVIDER) --rps $(RPS)
 
-# All four runs (about 45 minutes), then fill the README table.
+# All four runs (about 45 minutes), then fill docs/RESULTS.md.
 bench-all:
 	bash scripts/chaos_demo.sh --variant errors --failover false --provider $(PROVIDER) --rps $(RPS)
 	bash scripts/chaos_demo.sh --variant errors --failover true --provider $(PROVIDER) --rps $(RPS)
